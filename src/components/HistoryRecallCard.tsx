@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MatchedRecallRecord, OutfitLog } from '@/types/database';
-import { OutfitSelection } from '@/types/outfit';
+import { OutfitCategory, OutfitSelection } from '@/types/outfit';
 import { formatScoreTemp } from '@/lib/matcher';
 import {
   isDiscontinuedItem,
   migrateOutfitSelection,
   getDiscontinuedItemsInLog,
+  parseOuterItems,
 } from '@/lib/dataMigration';
 import { updateOutfitLog, deleteTemperatureEvaluation } from '@/lib/storage';
 import { EvaluationEditModal } from '@/components/outfit/EvaluationEditModal';
@@ -26,6 +27,7 @@ import {
   Edit2,
   Trash2,
   AlertTriangle,
+  AlertCircle,
   Loader2,
 } from 'lucide-react';
 
@@ -46,13 +48,42 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [appliedFeedback, setAppliedFeedback] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [editingRecord, setEditingRecord] = useState<OutfitLog | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showFeedback = (message: string, durationMs = 2500) => {
+    setActionError(null);
+    setAppliedFeedback(message);
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = setTimeout(() => {
+      setAppliedFeedback(null);
+    }, durationMs);
+  };
+
+  const showError = (message: string) => {
+    setAppliedFeedback(null);
+    setActionError(message);
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+    }
+  };
 
   // 1. 대표 리콜 항목 선정 (체감 편차 |score|가 0에 가장 가까운 최적 평가 항목)
-  const { bestRecall, avgScore, avgScoreFormatted } = useMemo(() => {
+  const { bestRecall, avgScoreFormatted, recallRangeLabel } = useMemo(() => {
     if (!recalls || recalls.length === 0) {
-      return { bestRecall: null, avgScore: 0, avgScoreFormatted: '0.0°C' };
+      return { bestRecall: null, avgScoreFormatted: '0.0°C', recallRangeLabel: '±2.5°C' };
     }
 
     const sortedBySuitability = [...recalls].sort((a, b) => {
@@ -66,11 +97,12 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
     const totalScore = recalls.reduce((sum, r) => sum + r.log.score, 0);
     const avg = totalScore / recalls.length;
     const avgFormatted = avg > 0 ? `+${avg.toFixed(1)}°C` : `${avg.toFixed(1)}°C`;
+    const maxAbsDiff = Math.max(...recalls.map((r) => Math.abs(r.tempDiff)));
 
     return {
       bestRecall: best,
-      avgScore: avg,
       avgScoreFormatted: avgFormatted,
+      recallRangeLabel: maxAbsDiff <= 2.5 ? '±2.5°C' : '±3.5°C',
     };
   }, [recalls]);
 
@@ -78,22 +110,13 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
     return null;
   }
 
-  // 대표 코디 객체 구성
-  const parseOuterArray = (rawOuter?: string): string[] => {
-    if (!rawOuter || rawOuter === '없음' || rawOuter === '미착용' || !rawOuter.trim()) return [];
-    if (rawOuter.includes(',')) {
-      return rawOuter.split(',').map((s) => s.trim()).filter((s) => s && s !== '없음');
-    }
-    return [rawOuter.trim()];
-  };
-
   const bestTop = Array.isArray(bestRecall.log.selected_top)
     ? bestRecall.log.selected_top
     : [bestRecall.log.selected_top];
   const bestBottom = Array.isArray(bestRecall.log.selected_bottom)
     ? bestRecall.log.selected_bottom
     : [bestRecall.log.selected_bottom];
-  const bestOuter = parseOuterArray(bestRecall.log.selected_outer);
+  const bestOuter = parseOuterItems(bestRecall.log.selected_outer);
 
   const bestOutfit: OutfitSelection = {
     outer: bestOuter,
@@ -120,17 +143,14 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
   const handleApply = (outfit: OutfitSelection, label?: string) => {
     const migrated = migrateOutfitSelection(outfit);
     onApplyOutfit(migrated);
-    setAppliedFeedback(label || '코디가 복장 선택기에 적용되었습니다.');
-    setTimeout(() => {
-      setAppliedFeedback(null);
-    }, 2500);
+    showFeedback(label || '코디가 복장 선택기에 적용되었습니다.', 2500);
   };
 
   const handleReplaceAndApply = async (
     log: OutfitLog,
-    discontinued: { category: any; oldItem: string; replacement: string }[]
+    discontinued: { category: OutfitCategory; oldItem: string; replacement: string }[]
   ) => {
-    let outerList = parseOuterArray(log.selected_outer);
+    let outerList = parseOuterItems(log.selected_outer);
     let newTop = Array.isArray(log.selected_top) ? [...log.selected_top] : [log.selected_top];
     let newBottom = Array.isArray(log.selected_bottom) ? [...log.selected_bottom] : [log.selected_bottom];
     let newItems = Array.isArray(log.selected_items) ? [...log.selected_items] : [];
@@ -157,20 +177,32 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
     onApplyOutfit(replacedOutfit);
 
     if (log.id) {
-      await updateOutfitLog(log.id, {
-        selected_outer: outerList.join(', ') || '없음',
-        selected_top: newTop,
-        selected_bottom: newBottom,
-        selected_items: newItems,
-      });
+      try {
+        const res = await updateOutfitLog(log.id, {
+          selected_outer: outerList.join(', ') || '없음',
+          selected_top: newTop,
+          selected_bottom: newBottom,
+          selected_items: newItems,
+        });
+        if (!res.success) {
+          showError(
+            res.error || '단종 항목 대체 저장에 실패했습니다. 잠시 후 다시 시도해 주세요.'
+          );
+          return;
+        }
+        onLogDeleted?.();
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error ? err.message : '단종 항목 대체 저장 중 오류가 발생했습니다.';
+        showError(message);
+        return;
+      }
     }
 
-    setAppliedFeedback(
-      `단종된 '${discontinued[0].oldItem}' 대신 '${discontinued[0].replacement}'(으)로 대체 적용 및 저장되었습니다.`
+    showFeedback(
+      `단종된 '${discontinued[0].oldItem}' 대신 '${discontinued[0].replacement}'(으)로 대체 적용 및 저장되었습니다.`,
+      3500
     );
-    setTimeout(() => {
-      setAppliedFeedback(null);
-    }, 3500);
   };
 
   const handleDelete = async (log: OutfitLog) => {
@@ -187,14 +219,14 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
     try {
       const res = await deleteTemperatureEvaluation(log);
       if (res.success) {
-        setAppliedFeedback('착용 평가 기록이 안전하게 삭제되었습니다.');
-        setTimeout(() => setAppliedFeedback(null), 3000);
+        showFeedback('착용 평가 기록이 안전하게 삭제되었습니다.', 3000);
         onLogDeleted?.();
       } else {
         alert(res.error || '삭제 중 오류가 발생했습니다.');
       }
-    } catch (e: any) {
-      alert(e.message || '삭제 처리 중 오류가 발생했습니다.');
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : '삭제 처리 중 오류가 발생했습니다.';
+      alert(message);
     } finally {
       setDeletingId(null);
     }
@@ -222,7 +254,7 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
                 {currentUserName} 님의 지난 날씨 착용 기록
               </h3>
               <span className="text-[11px] font-semibold bg-white text-brand-700 px-2 py-0.5 rounded-full border border-brand-200">
-                비슷한 기온 기록 {recalls.length}건 (±2°C)
+                비슷한 기온 기록 {recalls.length}건 ({recallRangeLabel})
               </span>
               <span className="text-[11px] font-semibold bg-brand-100/80 text-brand-800 px-2 py-0.5 rounded-full">
                 평균 체감 {avgScoreFormatted}
@@ -297,6 +329,13 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
             <span>{appliedFeedback}</span>
           </div>
         )}
+
+        {actionError && (
+          <div className="mt-2.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5 animate-in fade-in slide-in-from-top-1 duration-200">
+            <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+        )}
       </div>
 
       {/* =========================================================================
@@ -339,6 +378,12 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
 
             {/* 모달 본문 (스크롤 리스트) */}
             <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 max-h-[calc(88vh-130px)] divide-y divide-slate-100">
+              {actionError && (
+                <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{actionError}</span>
+                </div>
+              )}
               {recalls.map((item, idx) => {
                 const { log, category, categoryTitle, categoryBadge, guidanceMessage } = item;
                 const formattedDate = new Date(log.created_at).toLocaleDateString('ko-KR', {
@@ -377,7 +422,7 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
                 const bottomArray = Array.isArray(log.selected_bottom)
                   ? log.selected_bottom
                   : [log.selected_bottom];
-                const outerArray = parseOuterArray(log.selected_outer);
+                const outerArray = parseOuterItems(log.selected_outer);
 
                 const targetOutfit: OutfitSelection = {
                   outer: outerArray,
@@ -399,7 +444,7 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
                           {categoryTitle}
                         </span>
                         <span className="text-xs font-semibold opacity-90">
-                          체감 {formattedDev} ({categoryBadge})
+                          {categoryBadge}
                         </span>
                       </div>
 

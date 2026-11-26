@@ -1,5 +1,5 @@
 import { ITEM_SCORES as RAW_ITEM_SCORES, STANDARD_ITEMS } from '@/data/itemScores';
-import { migrateItem } from '@/lib/dataMigration';
+import { migrateItem, parseOuterItems } from '@/lib/dataMigration';
 
 /**
  * 의류 아이템별 보온 수치 점수 (Insulation Score) 및 기온별 권장 범위 정의
@@ -92,12 +92,8 @@ export function calculateTotalInsulation(selected: {
   items?: string[];
   item?: string[];
 }): number {
-  let outerScore = 0;
-  if (Array.isArray(selected.outer)) {
-    outerScore = selected.outer.reduce((sum, item) => sum + getItemInsulationScore(item, 'outer'), 0);
-  } else if (selected.outer) {
-    outerScore = getItemInsulationScore(selected.outer, 'outer');
-  }
+  const outerArr = parseOuterItems(selected.outer);
+  const outerScore = outerArr.reduce((sum, item) => sum + getItemInsulationScore(item, 'outer'), 0);
 
   const topArr = selected.top || [];
   const topScore = topArr.reduce((sum, item) => sum + getItemInsulationScore(item, 'top'), 0);

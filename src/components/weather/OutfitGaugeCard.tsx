@@ -5,7 +5,6 @@ import { OutfitSelection } from '@/types/outfit';
 import { OutfitLog, UserGender } from '@/types/database';
 import {
   calculateTotalInsulation,
-  clampUserOffset,
   scoreToCoverTemperature,
   getRelativeCoverStatus,
 } from '@/lib/insulation';
@@ -80,17 +79,6 @@ export const OutfitGaugeCard: React.FC<OutfitGaugeCardProps> = ({
   const totalInsulationScore = useMemo(() => {
     return calculateTotalInsulation(selection);
   }, [selection]);
-
-  // 개인화 체질 보정값(User Offset) 계산
-  const userOffset = useMemo(() => {
-    if (!isLoggedIn || !currentUser || currentUser === '게스트') return 0;
-    const userLogs = allLogs.filter(
-      (l) => l.user_name === currentUser && Math.abs(l.target_temp - temperature) <= 3
-    );
-    if (userLogs.length === 0) return 0;
-    const avgScore = userLogs.reduce((sum, l) => sum + (l.score || 0), 0) / userLogs.length;
-    return clampUserOffset(-avgScore * 4);
-  }, [allLogs, temperature, currentUser, isLoggedIn]);
 
   // 보온 점수 -> 복장 적정 커버 기온 (°C) 환산
   const coverTemp = useMemo(() => {

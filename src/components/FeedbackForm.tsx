@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { OutfitSelection } from '@/types/outfit';
 import { UserCondition, UserGender } from '@/types/database';
 import { createOutfitLog } from '@/lib/storage';
@@ -12,6 +12,7 @@ import {
   Send,
   Loader2,
   CheckCircle2,
+  AlertCircle,
   Smile,
   Activity,
   ThermometerSnowflake,
@@ -34,6 +35,7 @@ interface FeedbackFormProps {
   onRequireUserChange?: () => void;
   onKakaoLogin?: () => void;
   gender?: UserGender;
+  effectiveDayNumber?: number;
 }
 
 const conditionOptions: {
@@ -83,6 +85,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
   onRequireUserChange,
   onKakaoLogin,
   gender = 'male',
+  effectiveDayNumber,
 }) => {
   // 체감 온도 편차 점수 (-5 ~ +5)
   const [tempOffset, setTempOffset] = useState<number>(0);
@@ -91,7 +94,18 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
   const [feedbackSuccess, setFeedbackSuccess] = useState<{
     message: string;
     isFallback: boolean;
+    syncWarning?: string;
   } | null>(null);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (successTimerRef.current) {
+        clearTimeout(successTimerRef.current);
+      }
+    };
+  }, []);
 
   const isGuest =
     !userName ||
@@ -150,8 +164,8 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
 
   const offsetInfo = getOffsetInfo(tempOffset);
 
-  // [새벽 02:00 롤오버 기준 D-day 일자 반영] 체감 기온 기준 우선 표기
-  const effectiveDay = getEffectiveDayNumber();
+  // [새벽 02:00 롤오버 기준 D-day 일자 반영] 체감 기온 기준 우선 표기 (해외 도시는 현지 타임존 기준 우선)
+  const effectiveDay = effectiveDayNumber ?? getEffectiveDayNumber();
   const effectiveTemp = typeof apparentTemp === 'number' && !isNaN(apparentTemp) ? apparentTemp : currentTemp;
   const titleText = `오늘(${effectiveDay}일) 옷차림 체감 후기 (체감 ${effectiveTemp}°C)`;
 
@@ -159,6 +173,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
     e.preventDefault();
     setIsSubmitting(true);
     setFeedbackSuccess(null);
+    setFeedbackError(null);
 
     const effectiveUserName = isGuest ? '게스트' : userName;
     const totalInsulationScore = calculateTotalInsulation(currentOutfit);
@@ -186,22 +201,40 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
         calculated_cover_temp: calculatedCoverTemp,
       });
 
+      if (!res.success) {
+        setFeedbackError(
+          res.error ||
+            '저장에 실패했습니다. 브라우저 저장 공간 또는 네트워크 연결을 확인한 뒤 다시 시도해 주세요.'
+        );
+        return;
+      }
+
       setFeedbackSuccess({
-        message: isGuest || res.isFallback
+        message: res.isFallback
           ? '체감 후기가 브라우저에 안전하게 저장되었습니다.'
+          : isGuest
+          ? '체감 후기가 데이터베이스에 저장되어 전체 추천에 반영됩니다!'
           : '내 옷차림 체감 후기가 안전하게 저장되었습니다!',
-        isFallback: isGuest || res.isFallback,
+        isFallback: res.isFallback,
+        syncWarning: res.syncWarning,
       });
 
       setMemo('');
       onLogSaved();
 
-      setTimeout(() => {
+      if (successTimerRef.current) {
+        clearTimeout(successTimerRef.current);
+      }
+      successTimerRef.current = setTimeout(() => {
         setFeedbackSuccess(null);
       }, 4000);
     } catch (err) {
       console.error(err);
-      alert('피드백 저장 중 오류가 발생했습니다.');
+      const message =
+        err instanceof Error
+          ? err.message
+          : '피드백 저장 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.';
+      setFeedbackError(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -351,12 +384,28 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
           )}
         </button>
 
+        {/* 실패 에러 알림 배너 (입력값 보존) */}
+        {feedbackError && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-xs text-rose-800 animate-in fade-in slide-in-from-top-1">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="flex-1 font-medium space-y-0.5">
+              <p>{feedbackError}</p>
+              <p className="text-[11px] text-rose-600">
+                입력하신 평가 점수와 메모는 그대로 유지되었습니다. 다시 저장을 눌러 시도해 주세요.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* 성공 피드백 알림 배너 */}
         {feedbackSuccess && (
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2 text-xs text-emerald-800 animate-in fade-in slide-in-from-top-1">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <div className="flex-1 font-medium">
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2 text-xs text-emerald-800 animate-in fade-in slide-in-from-top-1">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div className="flex-1 font-medium space-y-0.5">
               <p>{feedbackSuccess.message}</p>
+              {feedbackSuccess.syncWarning && (
+                <p className="text-[11px] text-amber-700">{feedbackSuccess.syncWarning}</p>
+              )}
             </div>
           </div>
         )}

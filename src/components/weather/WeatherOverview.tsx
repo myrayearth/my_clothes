@@ -204,6 +204,7 @@ export const WeatherOverview: React.FC<WeatherOverviewProps> = ({
               <div className="p-1 sm:p-2 bg-gradient-to-br from-amber-50/80 via-white to-sky-50/60 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-center">
                 <AnimatedWeatherIcon
                   weatherCode={weather.currentWeatherCode}
+                  isDay={weather.currentIsDay}
                   size={64}
                   className="drop-shadow-xs"
                 />

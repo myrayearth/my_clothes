@@ -258,14 +258,25 @@ export function migrateItemList(items: string[]): string[] {
 }
 
 /**
+ * 외투 입력값(문자열, 쉼표 구분 문자열, 배열)을 표준 문자열 배열로 정규화합니다.
+ */
+export function parseOuterItems(rawOuter?: string | string[] | null): string[] {
+  if (!rawOuter) return [];
+  const items = Array.isArray(rawOuter) ? rawOuter : rawOuter.split(',');
+  return Array.from(
+    new Set(
+      items
+        .map((item) => (typeof item === 'string' ? item.trim() : ''))
+        .filter((item) => Boolean(item) && item !== '없음' && item !== '미착용')
+    )
+  );
+}
+
+/**
  * 복장 선택 객체 치환 함수
  */
 export function migrateOutfitSelection(selection: OutfitSelection): OutfitSelection {
-  const outerList = Array.isArray(selection.outer)
-    ? selection.outer
-    : selection.outer && (selection.outer as any) !== '없음'
-    ? [(selection.outer as any)]
-    : [];
+  const outerList = parseOuterItems(selection.outer);
 
   return {
     outer: migrateItemList(outerList),
@@ -279,12 +290,7 @@ export function migrateOutfitSelection(selection: OutfitSelection): OutfitSelect
  * 복장 로그(OutfitLog 또는 TemperatureEvaluation) 레코드 치환 함수
  */
 export function migrateOutfitLog<T extends OutfitLog | TemperatureEvaluation>(log: T): T {
-  const outerStr = log.selected_outer || '';
-  const outerList = outerStr.includes(',')
-    ? outerStr.split(',').map((s) => s.trim()).filter(Boolean)
-    : outerStr && outerStr !== '없음'
-    ? [outerStr]
-    : [];
+  const outerList = parseOuterItems(log.selected_outer);
   const migratedOuterList = migrateItemList(outerList);
   const finalOuterStr = migratedOuterList.length > 0 ? migratedOuterList.join(', ') : '없음';
 
@@ -360,12 +366,15 @@ export function getDiscontinuedItemsInLog(log: OutfitLog | TemperatureEvaluation
 }[] {
   const result: { category: OutfitCategory; oldItem: string; replacement: string }[] = [];
 
-  if (log.selected_outer && isDiscontinuedItem(log.selected_outer)) {
-    result.push({
-      category: 'outer',
-      oldItem: log.selected_outer,
-      replacement: findBestReplacementItem(log.selected_outer, 'outer'),
-    });
+  const outerList = parseOuterItems(log.selected_outer);
+  for (const outerItem of outerList) {
+    if (isDiscontinuedItem(outerItem)) {
+      result.push({
+        category: 'outer',
+        oldItem: outerItem,
+        replacement: findBestReplacementItem(outerItem, 'outer'),
+      });
+    }
   }
 
   const topList = Array.isArray(log.selected_top) ? log.selected_top : [log.selected_top];

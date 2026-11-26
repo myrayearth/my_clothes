@@ -29,7 +29,7 @@ export interface OutfitLog {
   selected_items: string[];
   score: number; // 체감 온도 편차: -5°C ~ 0°C ~ +5°C
   condition: UserCondition;
-  memo?: string;
+  memo?: string | null;
   gender?: UserGender;
   total_insulation_score?: number; // 의류 보온 수치 점수 (Insulation Score)
   calculated_cover_temp?: number; // 환산된 복장 적정 커버 기온 (°C)

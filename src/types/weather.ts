@@ -53,4 +53,8 @@ export interface ProcessedWeatherData {
   todayMin: number;
   timeSlots: Record<TargetTimeSlot, TimeSlotWeatherItem>;
   dailyForecast: DailyForecastItem[];
+  timezone?: string;
+  effectiveDate?: string;
+  effectiveDayNumber?: number;
+  currentIsDay?: boolean;
 }

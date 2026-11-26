@@ -147,21 +147,23 @@ export function syncOnePieceSelection(
 }
 
 /**
+ * 기온(섭씨, 소수 포함)에 따라 11단계 5°C 단위 룰셋 인덱스(0: 30°C 이상 ~ 10: -15°C 이하)를 반환합니다.
+ * outfitRules는 내림차순이므로 temp >= rule.min_temp 최초 일치 구간을 사용합니다.
+ */
+export function getOutfitRuleIndexByTemperature(temp: number): number {
+  if (!Number.isFinite(temp)) {
+    const neutralIdx = outfitRules.findIndex((rule) => rule.min_temp === 15);
+    return neutralIdx !== -1 ? neutralIdx : Math.min(3, outfitRules.length - 1);
+  }
+  const matchedIndex = outfitRules.findIndex((rule) => temp >= rule.min_temp);
+  return matchedIndex !== -1 ? matchedIndex : outfitRules.length - 1;
+}
+
+/**
  * 기온(섭씨)에 따라 11단계 5°C 단위 기온 룰셋 중 일치하는 단계를 반환합니다.
- * min_temp <= 기온 && 기온 <= max_temp
  */
 export function getOutfitRuleByTemperature(temp: number): OutfitRuleStep {
-  const roundedTemp = Math.round(temp);
-  const matched = outfitRules.find(
-    (rule) => roundedTemp >= rule.min_temp && roundedTemp <= rule.max_temp
-  );
-
-  if (!matched) {
-    if (roundedTemp >= 30) return outfitRules[0];
-    return outfitRules[outfitRules.length - 1];
-  }
-
-  return matched;
+  return outfitRules[getOutfitRuleIndexByTemperature(temp)];
 }
 
 /**

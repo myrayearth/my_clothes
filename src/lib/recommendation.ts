@@ -2,6 +2,7 @@ import { OutfitRuleStep, OutfitSelection } from '@/types/outfit';
 import { OutfitLog, UserGender } from '@/types/database';
 import { filterItemsByGender } from '@/lib/gender';
 import { getSpectrumOutfitOptions, isInnerClothingItem } from '@/lib/itemPicker';
+import { parseOuterItems } from '@/lib/dataMigration';
 
 export interface RecommendationWeights {
   mode: 'rule_only' | 'guest_weighted' | 'personal_weighted';
@@ -34,6 +35,15 @@ function getSuitabilityScore(score: number): number {
   return Math.max(0, 5 - Math.abs(score));
 }
 
+function isSameUserName(logUserName: string | undefined, currentUser: string): boolean {
+  if (!logUserName || !currentUser) return false;
+  if (logUserName === currentUser) return true;
+  return (
+    (currentUser === '레이' && logUserName === 'Ray') ||
+    (currentUser === 'Ray' && logUserName === '레이')
+  );
+}
+
 /**
  * 특정 로그 그룹에서 해당 아이템의 평균 만족도 점수 및 착용 횟수 계산
  */
@@ -43,7 +53,13 @@ function calculateGroupItemScore(
   logs: OutfitLog[]
 ): { avgScore: number; count: number } {
   const relevantLogs = logs.filter((log) => {
-    if (category === 'outer') return log.selected_outer === item;
+    if (category === 'outer') {
+      const outerItems = parseOuterItems(log.selected_outer);
+      if (item === '없음') {
+        return outerItems.length === 0;
+      }
+      return outerItems.includes(item);
+    }
     if (category === 'top') {
       const topArr = Array.isArray(log.selected_top) ? log.selected_top : [log.selected_top];
       return topArr.includes(item);
@@ -142,7 +158,7 @@ export function calculateWeightedRecommendations(
       isLoggedIn &&
       currentUser &&
       currentUser !== '게스트' &&
-      log.user_name === currentUser
+      isSameUserName(log.user_name, currentUser)
     );
 
   const personalLogs = matchedLogs.filter(isPersonalLog);
@@ -237,14 +253,15 @@ export function calculateWeightedRecommendations(
   }
 
   // 5. 카테고리별 종합 점수 산출 및 랭킹 정렬 함수
+  const activeLogsForCandidates = includeGuestData ? matchedLogs : personalLogs;
   const scoreAndRankCategory = (
     candidateList: string[],
     recommendList: string[],
     category: 'outer' | 'top' | 'bottom' | 'item'
   ): { rankedOptions: string[]; topItem: string } => {
     // 로그에서 사용된 아이템들도 후보 목록에 성별 필터링 후 병합
-    const loggedItems = matchedLogs.flatMap((log) => {
-      if (category === 'outer') return log.selected_outer ? [log.selected_outer] : [];
+    const loggedItems = activeLogsForCandidates.flatMap((log) => {
+      if (category === 'outer') return parseOuterItems(log.selected_outer);
       if (category === 'top') return Array.isArray(log.selected_top) ? log.selected_top : (log.selected_top ? [log.selected_top] : []);
       if (category === 'bottom') return Array.isArray(log.selected_bottom) ? log.selected_bottom : (log.selected_bottom ? [log.selected_bottom] : []);
       return log.selected_items || [];
@@ -293,11 +310,8 @@ export function calculateWeightedRecommendations(
   const bottomResult = scoreAndRankCategory(rawBottom, filteredRecBottom, 'bottom');
   const itemResult = scoreAndRankCategory(rawItems, filteredRecItems, 'item');
 
-  // 외투 1위 결정 (외투는 '없음' 추천이 기본일 때 고평가 외투가 없으면 '없음' 유지)
-  let bestOuter = outerResult.topItem;
-  if (filteredRecOuter === '없음' && mode === 'rule_only') {
-    bestOuter = '없음';
-  }
+  // 외투 1위 결정 ('없음' 기본 추천 시 실측 고평가가 없으면 rank 1이 자연스럽게 '없음' 유지)
+  const bestOuter = outerResult.topItem;
 
   const bestMainTop = topResult.rankedOptions.find((i) => !isInnerClothingItem(i)) || topResult.topItem;
   const bestMainBottom = bottomResult.rankedOptions.find((i) => !isInnerClothingItem(i)) || bottomResult.topItem;
@@ -305,7 +319,9 @@ export function calculateWeightedRecommendations(
   // 특정 이너 아이템이 실제 평가 기록에서 높은 만족도(avgScore >= 3.5)를 받았는지 확인
   const hasHighRatedInner = (item: string, category: 'top' | 'bottom') => {
     const pStat = calculateGroupItemScore(item, category, personalLogs);
-    const gStat = calculateGroupItemScore(item, category, guestLogs);
+    const gStat = includeGuestData
+      ? calculateGroupItemScore(item, category, guestLogs)
+      : { avgScore: 0, count: 0 };
     const total = pStat.count + gStat.count;
     if (total === 0) return false;
     const avg = (pStat.count * pStat.avgScore + gStat.count * gStat.avgScore) / total;
@@ -342,10 +358,13 @@ export function calculateWeightedRecommendations(
   // 소품: 평가 로그에서 만족도(avgScore >= 3.0)가 높은 소품이 있으면 우선 포함, 없으면 기본 추천 소품 유지
   const highRatedItems = itemResult.rankedOptions.filter((item) => {
     const pStat = calculateGroupItemScore(item, 'item', personalLogs);
-    const gStat = calculateGroupItemScore(item, 'item', guestLogs);
-    const hasLog = pStat.count > 0 || gStat.count > 0;
-    const avgScore = (pStat.count * pStat.avgScore + gStat.count * gStat.avgScore) / (pStat.count + gStat.count || 1);
-    return hasLog && avgScore >= 3.0;
+    const gStat = includeGuestData
+      ? calculateGroupItemScore(item, 'item', guestLogs)
+      : { avgScore: 0, count: 0 };
+    const total = pStat.count + gStat.count;
+    if (total === 0) return false;
+    const avgScore = (pStat.count * pStat.avgScore + gStat.count * gStat.avgScore) / total;
+    return avgScore >= 3.0;
   });
 
   const bestItems = highRatedItems.length > 0 ? highRatedItems : filteredRecItems;

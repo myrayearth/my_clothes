@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { OutfitRuleStep, OutfitSelection, OutfitCategory } from '@/types/outfit';
 import { OutfitLog, UserGender } from '@/types/database';
 import { getOutfitRuleByTemperature, getDefaultOutfitSelection, syncOnePieceSelection, isOnePieceItem } from '@/lib/outfit';
@@ -10,18 +10,13 @@ import {
 import { filterItemsByGender } from '@/lib/gender';
 import {
   calculateTotalInsulation,
-  getInsulationTargetRange,
-  getInsulationStatus,
-  getInsulationStatusMeta,
-  getItemInsulationScore,
-  clampUserOffset,
   scoreToCoverTemperature,
   getRelativeCoverStatus,
   getItemChipWarmthClasses,
 } from '@/lib/insulation';
 import { AllItemsModal } from '@/components/outfit/AllItemsModal';
 import { isPinnedInnerItem, isInnerClothingItem } from '@/lib/itemPicker';
-import { Shirt, RotateCcw, Check, Plus, ExternalLink, Sparkles, Thermometer, Zap, Users } from 'lucide-react';
+import { Shirt, RotateCcw, Plus, ExternalLink, Sparkles, Zap, Users } from 'lucide-react';
 
 interface OutfitSelectorProps {
   temperature: number;
@@ -34,12 +29,13 @@ interface OutfitSelectorProps {
   currentUser?: string;
   isLoggedIn?: boolean;
   gender?: UserGender;
+  includeGuestData?: boolean;
+  onToggleIncludeGuestData?: () => void;
 }
 
 export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
   temperature,
   actualTemperature,
-  apparentTemperature,
   timeSlotLabel,
   selection,
   onChangeSelection,
@@ -47,29 +43,39 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
   currentUser = '게스트',
   isLoggedIn = false,
   gender = 'male',
+  includeGuestData: controlledIncludeGuestData,
+  onToggleIncludeGuestData,
 }) => {
   const currentRule: OutfitRuleStep = getOutfitRuleByTemperature(temperature);
 
   // [모든 항목 보기] 모달 상태 관리
   const [modalCategory, setModalCategory] = useState<OutfitCategory | null>(null);
 
-  // 게스트 데이터 반영 체크 상태 관리 (LocalStorage 영속화)
-  const [includeGuestData, setIncludeGuestData] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('ondo_fit_include_guest_data');
-      if (saved !== null) return saved === 'true';
+  // 게스트 데이터 반영 체크 상태 관리 (부모 제어 우선, 미전달 시 SSR 안전 폴백)
+  const [uncontrolledIncludeGuestData, setUncontrolledIncludeGuestData] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (controlledIncludeGuestData === undefined && typeof window !== 'undefined') {
+      const saved = localStorage.getItem('ondo_fit_include_guest_data') === 'true';
+      setUncontrolledIncludeGuestData(saved);
     }
-    return false;
-  });
+  }, [controlledIncludeGuestData]);
+
+  const includeGuestData =
+    controlledIncludeGuestData !== undefined
+      ? controlledIncludeGuestData
+      : uncontrolledIncludeGuestData;
 
   const handleToggleGuestData = () => {
-    setIncludeGuestData((prev) => {
-      const next = !prev;
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('ondo_fit_include_guest_data', String(next));
-      }
-      return next;
-    });
+    if (onToggleIncludeGuestData) {
+      onToggleIncludeGuestData();
+      return;
+    }
+    const next = !uncontrolledIncludeGuestData;
+    setUncontrolledIncludeGuestData(next);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('ondo_fit_include_guest_data', String(next));
+    }
   };
 
   // 성별 필터링 및 개인화/게스트 누적 가중치가 반영된 옵션 산출
@@ -94,11 +100,14 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
   // 성별 변경 시 남성/여성 복장 안전 필터링 및 동기화
   useEffect(() => {
     const synced = syncOnePieceSelection(selection, undefined, temperature, gender);
+    const isOuterDiff = JSON.stringify(synced.outer) !== JSON.stringify(selection.outer);
     const isTopDiff = JSON.stringify(synced.top) !== JSON.stringify(selection.top);
     const isBottomDiff = JSON.stringify(synced.bottom) !== JSON.stringify(selection.bottom);
-    if (isTopDiff || isBottomDiff) {
+    const isItemsDiff = JSON.stringify(synced.items) !== JSON.stringify(selection.items);
+    if (isOuterDiff || isTopDiff || isBottomDiff || isItemsDiff) {
       onChangeSelection(synced);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gender]);
 
   // 1. 기본 추천순 100% 반영 리셋: 룰셋의 순수 기본 추천값으로 복원 (5°C 미만은 이너 포함, 5°C 이상은 이너 제외)
@@ -134,52 +143,15 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
     return calculateTotalInsulation(selection);
   }, [selection]);
 
-  // 개인화 체질 보정값(User Offset) 계산 (최대 ±30점 제한)
-  const userOffset = useMemo(() => {
-    if (!isLoggedIn || !currentUser || currentUser === '게스트') return 0;
-    const userLogs = allLogs.filter(
-      (l) => l.user_name === currentUser && Math.abs(l.target_temp - temperature) <= 3
-    );
-    if (userLogs.length === 0) return 0;
-    const avgScore = userLogs.reduce((sum, l) => sum + (l.score || 0), 0) / userLogs.length;
-    // 추위를 느끼면(+) 목표점수 상향, 더위를 느끼면(-) 목표점수 하향
-    return clampUserOffset(-avgScore * 4);
-  }, [allLogs, temperature, currentUser, isLoggedIn]);
-
-  const targetRange = useMemo(() => {
-    return getInsulationTargetRange(temperature, userOffset);
-  }, [temperature, userOffset]);
-
-  // [신규] 보온 점수 -> 복장 적정 커버 기온 (°C) 환산
+  // 보온 점수 -> 복장 적정 커버 기온 (°C) 환산
   const coverTemp = useMemo(() => {
     return scoreToCoverTemperature(totalInsulationScore);
   }, [totalInsulationScore]);
 
-  // [신규] 현재 기준 온도(temperature) 대비 ±5°C 상대 범위 상태 산출
+  // 현재 기준 온도(temperature) 대비 ±5°C 상대 범위 상태 산출
   const relativeStatus = useMemo(() => {
     return getRelativeCoverStatus(coverTemp, temperature);
   }, [coverTemp, temperature]);
-
-  // 게이지 바 표시 범위: [temperature - 5, temperature + 5] (총 10°C 폭)
-  const gaugeMinTemp = temperature - 5;
-  const gaugeMaxTemp = temperature + 5;
-  const rawCoverPct = ((coverTemp - gaugeMinTemp) / 10) * 100;
-  const markerPct = Math.max(0, Math.min(100, rawCoverPct));
-  const isLeftOverflow = coverTemp < gaugeMinTemp;
-  const isRightOverflow = coverTemp > gaugeMaxTemp;
-
-  const insulationStatus = useMemo(() => {
-    return getInsulationStatus(
-      totalInsulationScore,
-      targetRange.min,
-      targetRange.max,
-      targetRange.hasNoUpperBound
-    );
-  }, [totalInsulationScore, targetRange]);
-
-  const statusMeta = useMemo(() => {
-    return getInsulationStatusMeta(insulationStatus);
-  }, [insulationStatus]);
 
   /**
    * 다중 선택 카드의 이름(텍스트) 영역 클릭 핸들러

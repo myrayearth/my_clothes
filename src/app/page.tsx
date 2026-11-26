@@ -31,11 +31,6 @@ import { Shirt, RefreshCw, AlertCircle, Users, Sliders } from 'lucide-react';
 
 export type RecommendationMode = 'LIVE_MODE' | 'DAILY_FORECAST_MODE' | 'MANUAL_MODE';
 
-const getSavedIncludeGuestData = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  return localStorage.getItem('ondo_fit_include_guest_data') === 'true';
-};
-
 export default function HomePage() {
   const [location, setLocation] = useState<LocationInfo>(DEFAULT_LOCATION);
   const [weather, setWeather] = useState<ProcessedWeatherData | null>(null);
@@ -48,14 +43,21 @@ export default function HomePage() {
   // 성별 선택 ('male' | 'female', 기본값: 남성)
   const [selectedGender, setSelectedGender] = useState<UserGender>('male');
 
+  // 전체 사용자(커뮤니티/게스트) 의견 포함 여부 (SSR 안전 초기화 후 클라이언트에서 동기화)
+  const [includeGuestData, setIncludeGuestData] = useState<boolean>(false);
+
   // 현재 선택된 시간대 탭 ('current' | '08:00' | '13:00' | '19:00')
   const [selectedSlot, setSelectedSlot] = useState<TargetTimeSlot>('current');
 
   // 수동 입력 기온 상태 (기본값: 15°C)
   const [manualTemp, setManualTemp] = useState<number>(15);
 
-  // 주간 예보 선택된 날짜 및 항목
-  const [selectedForecastItem, setSelectedForecastItem] = useState<DailyForecastItem | null>(null);
+  // 주간 예보 선택된 날짜 문자열 및 파생 항목
+  const [selectedForecastDate, setSelectedForecastDate] = useState<string | null>(null);
+  const selectedForecastItem = useMemo(
+    () => weather?.dailyForecast.find((d) => d.date === selectedForecastDate) ?? null,
+    [weather, selectedForecastDate]
+  );
 
   // 사용자 프로필 및 카카오 인증 상태
   const [activeUser, setActiveUser] = useState<string>('게스트');
@@ -91,27 +93,6 @@ export default function HomePage() {
     '19:00': { outer: [], top: ['기본 반팔'], bottom: ['기본 긴바지'], items: [] },
   });
 
-  // 로컬 성별 설정 불러오기
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const savedGender = localStorage.getItem('weather_outfit_user_gender') as UserGender | null;
-      if (savedGender === 'male' || savedGender === 'female') {
-        setSelectedGender(savedGender);
-      }
-    }
-  }, []);
-
-  const handleGenderChange = (gender: UserGender) => {
-    setSelectedGender(gender);
-    selectedGenderRef.current = gender;
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('weather_outfit_user_gender', gender);
-    }
-    if (weather) {
-      loadAggregatedData(weather);
-    }
-  };
-
   // 최신 상태 유지를 위한 Ref 참조 (불필요한 리렌더 및 이펙트 루프 방지)
   const outfitLogsRef = useRef(outfitLogs);
   outfitLogsRef.current = outfitLogs;
@@ -131,23 +112,89 @@ export default function HomePage() {
   const manualTempRef = useRef(manualTemp);
   manualTempRef.current = manualTemp;
 
-  // 과거 로그 데이터 로드 함수 (게스트 모드 시 100% 로컬 격리, 로그인 시 사용자 ID 바인딩 조회)
-  const loadLogs = useCallback(async (overrideUserName?: string, overrideUserId?: string) => {
-    try {
-      const targetUser =
-        overrideUserName ||
-        (isAuthenticatedRef.current && authProfileRef.current ? authProfileRef.current.name : '게스트');
-      const targetUserId =
-        overrideUserId ||
-        (isAuthenticatedRef.current && authProfileRef.current ? authProfileRef.current.id : undefined);
-      const logs = await fetchAllOutfitLogs(targetUser, targetUserId);
-      setOutfitLogs(logs);
-      return logs;
-    } catch (err) {
-      console.error('과거 로그 불러오기 실패:', err);
-      return [];
+  const includeGuestDataRef = useRef(includeGuestData);
+  includeGuestDataRef.current = includeGuestData;
+
+  const recommendationModeRef = useRef(recommendationMode);
+  recommendationModeRef.current = recommendationMode;
+
+  const selectedForecastDateRef = useRef(selectedForecastDate);
+  selectedForecastDateRef.current = selectedForecastDate;
+
+  const selectedForecastItemRef = useRef(selectedForecastItem);
+  selectedForecastItemRef.current = selectedForecastItem;
+
+  const lastSyncedUserIdRef = useRef<string | null>(null);
+  const logsRequestSeqRef = useRef(0);
+  const authSessionSeqRef = useRef(0);
+  const weatherRequestSeqRef = useRef(0);
+  const loadedCoordsKeyRef = useRef<string | null>(null);
+
+  // 로컬 성별 및 커뮤니티 의견 포함 설정 불러오기
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const savedGender = localStorage.getItem('weather_outfit_user_gender') as UserGender | null;
+      if (savedGender === 'male' || savedGender === 'female') {
+        setSelectedGender(savedGender);
+        selectedGenderRef.current = savedGender;
+      }
+      const savedIncludeGuest = localStorage.getItem('ondo_fit_include_guest_data') === 'true';
+      if (savedIncludeGuest) {
+        includeGuestDataRef.current = true;
+        setIncludeGuestData(true);
+      }
     }
   }, []);
+
+  const handleGenderChange = (gender: UserGender) => {
+    setSelectedGender(gender);
+    selectedGenderRef.current = gender;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('weather_outfit_user_gender', gender);
+    }
+  };
+
+  // 과거 로그 데이터 로드 함수 (요청 순서 보장 및 커뮤니티 의견 포함 여부 반영)
+  const loadLogs = useCallback(
+    async (
+      overrideUserName?: string,
+      overrideUserId?: string,
+      overrideIncludeGuest?: boolean
+    ) => {
+      const reqSeq = ++logsRequestSeqRef.current;
+      try {
+        const isExplicitGuest =
+          overrideUserName === '게스트' || overrideUserName === '기본 사용자';
+        const targetUser =
+          overrideUserName ||
+          (isAuthenticatedRef.current && authProfileRef.current ? authProfileRef.current.name : '게스트');
+        const targetUserId = isExplicitGuest
+          ? undefined
+          : overrideUserId ||
+            (isAuthenticatedRef.current && authProfileRef.current ? authProfileRef.current.id : undefined);
+        const includeCommunity =
+          overrideIncludeGuest !== undefined ? overrideIncludeGuest : includeGuestDataRef.current;
+        const logs = await fetchAllOutfitLogs(targetUser, targetUserId, includeCommunity);
+        if (reqSeq !== logsRequestSeqRef.current) return [];
+        setOutfitLogs(logs);
+        return logs;
+      } catch (err) {
+        console.error('과거 로그 불러오기 실패:', err);
+        return [];
+      }
+    },
+    []
+  );
+
+  const handleToggleIncludeGuestData = useCallback(() => {
+    const next = !includeGuestDataRef.current;
+    includeGuestDataRef.current = next;
+    setIncludeGuestData(next);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('ondo_fit_include_guest_data', String(next));
+    }
+    void loadLogs(undefined, undefined, next);
+  }, [loadLogs]);
 
   // 기온별 커뮤니티 누적 집계 데이터 로드 및 추천값 동적 반영
   const loadAggregatedData = useCallback(
@@ -172,7 +219,7 @@ export default function HomePage() {
           activeUserRef.current,
           isAuthenticatedRef.current,
           selectedGenderRef.current,
-          getSavedIncludeGuestData()
+          includeGuestDataRef.current
         );
         newSelections[slot] = result.defaults;
       });
@@ -194,22 +241,98 @@ export default function HomePage() {
         activeUserRef.current,
         isAuthenticatedRef.current,
         selectedGenderRef.current,
-        getSavedIncludeGuestData()
+        includeGuestDataRef.current
       );
       setManualSelection(rec.defaults);
     },
     []
   );
 
-  // 날씨 데이터 가져오기 함수
+  // 주간 예보 일자별 시간대(08:00, 13:00, 19:00) 추천 조합 재계산
+  const recalculateForecastSelections = useCallback(
+    (day: DailyForecastItem, currentLogs?: OutfitLog[]) => {
+      const logs = currentLogs ?? outfitLogsRef.current;
+      const morningTemp = day.apparentTempMin ?? day.tempMin;
+      const dayTemp = day.apparentTempMax ?? day.tempMax;
+      const eveningTemp = Math.round((morningTemp + dayTemp) / 2);
+
+      const morningRec = calculateWeightedRecommendations(
+        getOutfitRuleByTemperature(morningTemp),
+        logs,
+        morningTemp,
+        activeUserRef.current,
+        isAuthenticatedRef.current,
+        selectedGenderRef.current,
+        includeGuestDataRef.current
+      );
+      const dayRec = calculateWeightedRecommendations(
+        getOutfitRuleByTemperature(dayTemp),
+        logs,
+        dayTemp,
+        activeUserRef.current,
+        isAuthenticatedRef.current,
+        selectedGenderRef.current,
+        includeGuestDataRef.current
+      );
+      const eveningRec = calculateWeightedRecommendations(
+        getOutfitRuleByTemperature(eveningTemp),
+        logs,
+        eveningTemp,
+        activeUserRef.current,
+        isAuthenticatedRef.current,
+        selectedGenderRef.current,
+        includeGuestDataRef.current
+      );
+
+      setForecastSelections({
+        '08:00': morningRec.defaults,
+        '13:00': dayRec.defaults,
+        '19:00': eveningRec.defaults,
+      });
+    },
+    []
+  );
+
+  // 날씨 데이터 가져오기 함수 (도시 변경 정합성 및 비동기 응답 순서 보장)
   const loadWeather = useCallback(
     async (loc: LocationInfo) => {
+      const reqSeq = ++weatherRequestSeqRef.current;
+      const coordsKey = `${loc.latitude.toFixed(4)},${loc.longitude.toFixed(4)}`;
+      const isLocationChanged =
+        loadedCoordsKeyRef.current !== null && loadedCoordsKeyRef.current !== coordsKey;
+
+      if (isLocationChanged) {
+        setWeather(null);
+        setSelectedForecastDate(null);
+        selectedForecastDateRef.current = null;
+      }
+
       setIsLoading(true);
       setError(null);
       try {
         const data = await fetchWeatherData(loc.latitude, loc.longitude);
+        if (reqSeq !== weatherRequestSeqRef.current) return;
+
+        loadedCoordsKeyRef.current = coordsKey;
         setWeather(data);
         loadAggregatedData(data, outfitLogsRef.current);
+
+        if (recommendationModeRef.current === 'DAILY_FORECAST_MODE') {
+          const currentForecastDate = selectedForecastDateRef.current;
+          const matchedDay = currentForecastDate
+            ? data.dailyForecast.find((d) => d.date === currentForecastDate)
+            : undefined;
+
+          if (matchedDay) {
+            recalculateForecastSelections(matchedDay, outfitLogsRef.current);
+          } else {
+            setRecommendationMode('LIVE_MODE');
+            recommendationModeRef.current = 'LIVE_MODE';
+            setSelectedForecastDate(null);
+            selectedForecastDateRef.current = null;
+            setSelectedSlot('current');
+          }
+        }
 
         // 수동 점검 기본값도 현재 체감 기온(산출 불가 시 실제 기온)으로 초기 동기화
         const curApparent = data.currentApparentTemp;
@@ -224,123 +347,148 @@ export default function HomePage() {
           activeUserRef.current,
           isAuthenticatedRef.current,
           selectedGenderRef.current,
-          getSavedIncludeGuestData()
+          includeGuestDataRef.current
         );
         setManualSelection(rec.defaults);
-      } catch (err: any) {
+      } catch (err: unknown) {
+        if (reqSeq !== weatherRequestSeqRef.current) return;
         console.error('날씨 데이터 로드 실패:', err);
-        setError(err.message || '날씨 정보를 불러오는 중 오류가 발생했습니다.');
+        if (loadedCoordsKeyRef.current !== coordsKey) {
+          loadedCoordsKeyRef.current = null;
+          setWeather(null);
+          setSelectedForecastDate(null);
+          selectedForecastDateRef.current = null;
+          if (recommendationModeRef.current === 'DAILY_FORECAST_MODE') {
+            setRecommendationMode('LIVE_MODE');
+            recommendationModeRef.current = 'LIVE_MODE';
+            setSelectedSlot('current');
+          }
+        }
+        const message = err instanceof Error ? err.message : '날씨 정보를 불러오는 중 오류가 발생했습니다.';
+        setError(message);
       } finally {
-        setIsLoading(false);
+        if (reqSeq === weatherRequestSeqRef.current) {
+          setIsLoading(false);
+        }
       }
     },
-    [loadAggregatedData]
+    [loadAggregatedData, recalculateForecastSelections]
   );
 
-  // 성별, 로그 데이터, 사용자 상태 변경 시 추천 복장 즉시 재계산 (날씨 API 재호출 없음)
+  // 성별, 로그 데이터, 사용자 상태, 커뮤니티 의견 포함 여부 변경 시 추천 복장 즉시 재계산 (날씨 API 재호출 없음)
   useEffect(() => {
     if (weather) {
       loadAggregatedData(weather, outfitLogs);
       handleManualTempChange(manualTempRef.current);
+      if (selectedForecastItemRef.current) {
+        recalculateForecastSelections(selectedForecastItemRef.current, outfitLogs);
+      }
     }
-  }, [selectedGender, outfitLogs, activeUser, isAuthenticated, weather, loadAggregatedData, handleManualTempChange]);
+  }, [
+    selectedGender,
+    outfitLogs,
+    activeUser,
+    isAuthenticated,
+    includeGuestData,
+    weather,
+    loadAggregatedData,
+    handleManualTempChange,
+    recalculateForecastSelections,
+  ]);
 
   // 주간 예보 미래 일자(D+1 ~ D+6) 클릭 핸들러 (최저/최고 체감 기온 추천 갱신)
   const handleSelectForecastDate = useCallback(
     (date: string, day: DailyForecastItem) => {
       setRecommendationMode('DAILY_FORECAST_MODE');
-      setSelectedForecastItem(day);
+      recommendationModeRef.current = 'DAILY_FORECAST_MODE';
+      setSelectedForecastDate(date);
+      selectedForecastDateRef.current = date;
       if (selectedSlot === 'current') {
         setSelectedSlot('13:00'); // 예보 선택 시 기본 낮(최고 기온)으로 포커스
       }
-
-      // 해당 날짜의 최저 체감 기온(08시 아침), 최고 체감 기온(13시 낮), 저녁(19시) 추천 조합 산출
-      const morningTemp = day.apparentTempMin ?? day.tempMin;
-      const dayTemp = day.apparentTempMax ?? day.tempMax;
-      const eveningTemp = Math.round((morningTemp + dayTemp) / 2);
-
-      const morningRec = calculateWeightedRecommendations(
-        getOutfitRuleByTemperature(morningTemp),
-        outfitLogsRef.current,
-        morningTemp,
-        activeUserRef.current,
-        isAuthenticatedRef.current,
-        selectedGenderRef.current,
-        getSavedIncludeGuestData()
-      );
-      const dayRec = calculateWeightedRecommendations(
-        getOutfitRuleByTemperature(dayTemp),
-        outfitLogsRef.current,
-        dayTemp,
-        activeUserRef.current,
-        isAuthenticatedRef.current,
-        selectedGenderRef.current,
-        getSavedIncludeGuestData()
-      );
-      const eveningRec = calculateWeightedRecommendations(
-        getOutfitRuleByTemperature(eveningTemp),
-        outfitLogsRef.current,
-        eveningTemp,
-        activeUserRef.current,
-        isAuthenticatedRef.current,
-        selectedGenderRef.current,
-        getSavedIncludeGuestData()
-      );
-
-      setForecastSelections({
-        '08:00': morningRec.defaults,
-        '13:00': dayRec.defaults,
-        '19:00': eveningRec.defaults,
-      });
+      recalculateForecastSelections(day, outfitLogsRef.current);
     },
-    [selectedSlot]
+    [selectedSlot, recalculateForecastSelections]
   );
 
   // 실시간 오늘 날씨 모드로 복귀 핸들러
   const handleSwitchLive = useCallback((slot: TargetTimeSlot = 'current') => {
     setRecommendationMode('LIVE_MODE');
-    setSelectedForecastItem(null);
+    recommendationModeRef.current = 'LIVE_MODE';
+    setSelectedForecastDate(null);
+    selectedForecastDateRef.current = null;
     setSelectedSlot(slot);
   }, []);
 
   // 수동 점검 모드로 전환 핸들러
   const handleSwitchManual = useCallback(() => {
     setRecommendationMode('MANUAL_MODE');
-    setSelectedForecastItem(null);
+    recommendationModeRef.current = 'MANUAL_MODE';
+    setSelectedForecastDate(null);
+    selectedForecastDateRef.current = null;
     handleManualTempChange(manualTemp);
   }, [handleManualTempChange, manualTemp]);
+
+  const resetToGuestSession = useCallback(async () => {
+    authSessionSeqRef.current += 1;
+    if (lastSyncedUserIdRef.current === 'guest') return;
+    lastSyncedUserIdRef.current = 'guest';
+    isAuthenticatedRef.current = false;
+    authProfileRef.current = null;
+    activeUserRef.current = '게스트';
+    setIsAuthenticated(false);
+    setAuthProfile(null);
+    setActiveUser('게스트');
+    saveActiveUser('게스트');
+    await loadLogs('게스트', undefined);
+  }, [loadLogs]);
 
   // Supabase Auth 세션 및 상태 변화 리스너 (카카오 로그인 연동 - 마운트 시 1회만 등록)
   useEffect(() => {
     let isMounted = true;
 
     if (!supabase) {
-      loadLogs('게스트');
+      lastSyncedUserIdRef.current = 'guest';
+      saveActiveUser('게스트');
+      void loadLogs('게스트', undefined);
       return;
     }
+
+    const syncAuthUser = async (
+      sessionUser: Parameters<typeof syncKakaoUserProfile>[0],
+      forceSync: boolean = false
+    ) => {
+      if (!forceSync && lastSyncedUserIdRef.current === sessionUser.id) {
+        return;
+      }
+      const authSeq = ++authSessionSeqRef.current;
+      lastSyncedUserIdRef.current = sessionUser.id;
+      try {
+        const profile = await syncKakaoUserProfile(sessionUser);
+        if (!isMounted || authSeq !== authSessionSeqRef.current) return;
+        authProfileRef.current = profile;
+        isAuthenticatedRef.current = true;
+        activeUserRef.current = profile.name;
+        setAuthProfile(profile);
+        setIsAuthenticated(true);
+        setActiveUser(profile.name);
+        saveActiveUser({ id: profile.id, name: profile.name });
+        await loadLogs(profile.name, profile.id);
+      } catch (e) {
+        if (authSeq === authSessionSeqRef.current) {
+          lastSyncedUserIdRef.current = null;
+        }
+        console.error('카카오 프로필 동기화 에러:', e);
+      }
+    };
 
     // 1. 기존 세션 확인
     supabase.auth.getSession().then(async ({ data: { session } }) => {
       if (!isMounted) return;
       if (session?.user) {
-        try {
-          const profile = await syncKakaoUserProfile(session.user);
-          if (!isMounted) return;
-          setAuthProfile(profile);
-          setIsAuthenticated(true);
-          setActiveUser(profile.name);
-          saveActiveUser({ id: profile.id, name: profile.name });
-          await loadLogs(profile.name, profile.id);
-        } catch (e) {
-          console.error('카카오 프로필 동기화 에러:', e);
-        }
+        await syncAuthUser(session.user);
       } else {
-        // 비로그인 상태: 게스트 모드
-        setIsAuthenticated(false);
-        setAuthProfile(null);
-        setActiveUser('게스트');
-        saveActiveUser('게스트');
-        await loadLogs('게스트');
+        await resetToGuestSession();
       }
     });
 
@@ -349,24 +497,10 @@ export default function HomePage() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (!isMounted) return;
-      if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && session?.user) {
-        try {
-          const profile = await syncKakaoUserProfile(session.user);
-          if (!isMounted) return;
-          setAuthProfile(profile);
-          setIsAuthenticated(true);
-          setActiveUser(profile.name);
-          saveActiveUser({ id: profile.id, name: profile.name });
-          await loadLogs(profile.name, profile.id);
-        } catch (e) {
-          console.error('카카오 프로필 갱신 에러:', e);
-        }
+      if ((event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'INITIAL_SESSION') && session?.user) {
+        await syncAuthUser(session.user, event === 'USER_UPDATED');
       } else if (event === 'SIGNED_OUT') {
-        setIsAuthenticated(false);
-        setAuthProfile(null);
-        setActiveUser('게스트');
-        saveActiveUser('게스트');
-        await loadLogs('게스트');
+        await resetToGuestSession();
       }
     });
 
@@ -374,7 +508,7 @@ export default function HomePage() {
       isMounted = false;
       subscription.unsubscribe();
     };
-  }, [loadLogs]);
+  }, [loadLogs, resetToGuestSession]);
 
   // 관리자 페이지 등에서 평가 수정/삭제 시 동기화 리스너
   useEffect(() => {
@@ -433,8 +567,9 @@ export default function HomePage() {
           setLocation(cur);
           loadWeather(cur);
         })
-        .catch((err) => {
-          console.log('GPS 자동 감지 생략 (서울 기본 적용):', err.message);
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : '알 수 없는 오류';
+          console.log('GPS 자동 감지 생략 (서울 기본 적용):', msg);
           setLocation(DEFAULT_LOCATION);
           loadWeather(DEFAULT_LOCATION);
         });
@@ -495,7 +630,7 @@ export default function HomePage() {
         timeSlotLabel: `${selectedForecastItem.dayName} ${subLabel}`,
         slotKey: slot,
         selection:
-          forecastSelections[slot] || { outer: [], top: ['티셔츠'], bottom: ['바지'], items: [] },
+          forecastSelections[slot] || { outer: [], top: ['기본 반팔'], bottom: ['기본 긴바지'], items: [] },
       };
     }
 
@@ -521,7 +656,7 @@ export default function HomePage() {
       timeSlotLabel: label,
       slotKey: selectedSlot,
       selection:
-        outfitSelections[selectedSlot] || { outer: [], top: ['티셔츠'], bottom: ['바지'], items: [] },
+        outfitSelections[selectedSlot] || { outer: [], top: ['기본 반팔'], bottom: ['기본 긴바지'], items: [] },
     };
   }, [
     recommendationMode,
@@ -573,7 +708,7 @@ export default function HomePage() {
                     Ondo Fit
                   </h1>
                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-brand-50 text-brand-700 border border-brand-200">
-                    v0.41.0
+                    v0.41.1
                   </span>
                 </div>
                 {/* 요구사항: 제목 부제 '체감 온도 기반 맞춤 복장 추천' */}
@@ -617,8 +752,7 @@ export default function HomePage() {
                 currentProfile={authProfile}
                 isAuthenticated={isAuthenticated}
                 onAuthChange={() => {
-                  loadLogs();
-                  if (weather) loadAggregatedData(weather);
+                  void resetToGuestSession();
                 }}
               />
 
@@ -653,8 +787,8 @@ export default function HomePage() {
             </div>
           )}
 
-          {/* 2. 상단 단일 통합 날씨 카드 (실시간 날씨 및 인라인 수동 복장 점검 모드 통합) */}
-          {weather && (
+          {/* 2. 상단 단일 통합 날씨 카드 (초기 로딩 중에도 스켈레톤 표시) */}
+          {weather ? (
             <WeatherOverview
               weather={weather}
               isLoading={isLoading}
@@ -673,12 +807,49 @@ export default function HomePage() {
                 }
               }}
             />
-          )}
+          ) : isLoading ? (
+            <div className="w-full bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs animate-pulse space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="h-5 bg-slate-200 rounded w-24" />
+                <div className="h-7 bg-slate-200 rounded-xl w-32" />
+              </div>
+              <div className="flex items-center justify-between">
+                <div className="space-y-2">
+                  <div className="h-11 bg-slate-200 rounded w-28" />
+                  <div className="h-4 bg-slate-200 rounded w-20" />
+                </div>
+                <div className="w-16 h-16 bg-slate-200 rounded-2xl" />
+              </div>
+              <div className="h-4 bg-slate-100 rounded w-40 pt-2" />
+            </div>
+          ) : null}
         </div>
       </section>
 
       {/* 2. 메인 플로우 컨테이너: '주간 날씨(DailyForecast)'부터 시작 */}
       <main className="flex-1 max-w-2xl w-full mx-auto px-4 pt-5 pb-5 flex flex-col gap-5">
+        {isLoading && !weather && (
+          <div className="space-y-4 animate-pulse">
+            <div className="grid grid-cols-6 gap-2 bg-white p-3 rounded-2xl border border-slate-200/80">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div key={idx} className="h-24 bg-slate-100 rounded-xl" />
+              ))}
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-slate-200/80 space-y-3">
+              <div className="h-4 bg-slate-200 rounded w-40" />
+              <div className="grid grid-cols-4 gap-2">
+                {Array.from({ length: 4 }).map((_, idx) => (
+                  <div key={idx} className="h-20 bg-slate-100 rounded-xl" />
+                ))}
+              </div>
+            </div>
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 space-y-3">
+              <div className="h-4 bg-slate-200 rounded w-48" />
+              <div className="h-6 bg-slate-100 rounded-full w-full" />
+            </div>
+          </div>
+        )}
+
         {/* 3. 주간 예보 (내일부터 6일간 D+1 ~ D+6, 타이틀 없이 현재 날씨 바로 아래 일체화 가로 스크롤 카드) */}
         {weather && (
           <DailyForecast
@@ -741,10 +912,13 @@ export default function HomePage() {
               onSelectSlot={(slot) => {
                 setSelectedSlot(slot);
                 setRecommendationMode('LIVE_MODE');
-                setSelectedForecastItem(null);
+                recommendationModeRef.current = 'LIVE_MODE';
+                setSelectedForecastDate(null);
+                selectedForecastDateRef.current = null;
               }}
               title="시간대별 날씨 및 추천 옷차림"
               visibleSlots={['current', '08:00', '13:00', '19:00']}
+              currentIsDay={weather.currentIsDay}
             />
           )
         )}
@@ -765,34 +939,38 @@ export default function HomePage() {
         )}
 
         {/* 6. 지난 날씨 착용 기록 카드 */}
-        {matchedRecalls.length > 0 && (
+        {weather && matchedRecalls.length > 0 && (
           <HistoryRecallCard
             recalls={matchedRecalls}
             onApplyOutfit={handleCurrentOutfitChange}
             currentUserName={activeUser}
             isAdmin={isAdmin}
             onLogDeleted={() => {
-              loadLogs();
+              void loadLogs();
             }}
           />
         )}
 
         {/* 6. 복장 추천 및 칩 커스터마이징 컴포넌트 */}
-        <OutfitSelector
-          temperature={effectiveData.targetTemp}
-          actualTemperature={effectiveData.temperature}
-          apparentTemperature={effectiveData.apparentTemperature}
-          timeSlotLabel={effectiveData.timeSlotLabel}
-          selection={effectiveData.selection}
-          onChangeSelection={handleCurrentOutfitChange}
-          allLogs={outfitLogs}
-          currentUser={activeUser}
-          isLoggedIn={isAuthenticated}
-          gender={selectedGender}
-        />
+        {weather && (
+          <OutfitSelector
+            temperature={effectiveData.targetTemp}
+            actualTemperature={effectiveData.temperature}
+            apparentTemperature={effectiveData.apparentTemperature}
+            timeSlotLabel={effectiveData.timeSlotLabel}
+            selection={effectiveData.selection}
+            onChangeSelection={handleCurrentOutfitChange}
+            allLogs={outfitLogs}
+            currentUser={activeUser}
+            isLoggedIn={isAuthenticated}
+            gender={selectedGender}
+            includeGuestData={includeGuestData}
+            onToggleIncludeGuestData={handleToggleIncludeGuestData}
+          />
+        )}
 
         {/* 7. 오늘의 복장 체감 평가 & 피드백 폼 (미래 날짜 D+1 ~ D+6 예보 조회 시 숨김) */}
-        {recommendationMode !== 'DAILY_FORECAST_MODE' && (
+        {weather && recommendationMode !== 'DAILY_FORECAST_MODE' && (
           <FeedbackForm
             userName={isAuthenticated && authProfile ? authProfile.name : '게스트'}
             userId={isAuthenticated && authProfile ? authProfile.id : undefined}
@@ -803,15 +981,13 @@ export default function HomePage() {
             locationName={location.name}
             currentOutfit={effectiveData.selection}
             onLogSaved={() => {
-              loadLogs();
-              if (weather) {
-                loadAggregatedData(weather);
-              }
+              void loadLogs();
             }}
             userCondition={userCondition}
             onChangeUserCondition={setUserCondition}
             onKakaoLogin={() => signInWithKakao()}
             gender={selectedGender}
+            effectiveDayNumber={weather.effectiveDayNumber}
           />
         )}
       </main>
@@ -819,7 +995,7 @@ export default function HomePage() {
       {/* 푸터 */}
       <footer className="py-6 text-center text-xs text-slate-400 border-t border-slate-200/60 mt-10">
         <p>Weather data provided by <a href="https://open-meteo.com/" target="_blank" rel="noreferrer" className="underline hover:text-slate-600">Open-Meteo</a> (Free & Keyless)</p>
-        <p className="mt-1">Ondo Fit • Next.js 14 App Router • Tailwind CSS • Supabase PostgreSQL • <strong>v0.41.0</strong></p>
+        <p className="mt-1">Ondo Fit • Next.js 14 App Router • Tailwind CSS • Supabase PostgreSQL • <strong>v0.41.1</strong></p>
       </footer>
     </div>
   );

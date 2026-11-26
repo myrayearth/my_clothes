@@ -2,30 +2,19 @@ import outfitRulesData from '@/data/outfitRules.json';
 import { STANDARD_ITEMS_BY_CATEGORY } from '@/data/itemScores';
 import { getItemInsulationScore } from '@/lib/insulation';
 import { filterItemsByGender } from '@/lib/gender';
+import { getOutfitRuleIndexByTemperature } from '@/lib/outfit';
 import { OutfitRuleStep } from '@/types/outfit';
 import { UserGender } from '@/types/database';
 
 const outfitRules: OutfitRuleStep[] = outfitRulesData as OutfitRuleStep[];
+
+export { getOutfitRuleIndexByTemperature };
 
 export interface SpectrumOutfitOptions {
   outer: string[];
   top: string[];
   bottom: string[];
   items: string[];
-}
-
-/**
- * 기온에 따른 룰셋 인덱스 (0: 30°C+ ~ 10: -15°C 이하) 조회
- */
-export function getOutfitRuleIndexByTemperature(temp: number): number {
-  const roundedTemp = Math.round(temp);
-  const matchedIndex = outfitRules.findIndex(
-    (rule) => roundedTemp >= rule.min_temp && roundedTemp <= rule.max_temp
-  );
-
-  if (matchedIndex !== -1) return matchedIndex;
-  if (roundedTemp >= 30) return 0;
-  return outfitRules.length - 1;
 }
 
 /**

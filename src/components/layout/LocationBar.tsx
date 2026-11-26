@@ -24,9 +24,11 @@ export const LocationBar: React.FC<LocationBarProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeqRef = useRef(0);
 
-  // 바깥 클릭 시 자동완성 닫기
+  // 바깥 클릭 시 자동완성 닫기 및 언마운트 시 타이머 정리
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
@@ -34,7 +36,15 @@ export const LocationBar: React.FC<LocationBarProps> = ({
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+      if (errorTimerRef.current) {
+        clearTimeout(errorTimerRef.current);
+      }
+    };
   }, []);
 
   // 검색어 입력 시 디바운스 적용
@@ -47,7 +57,11 @@ export const LocationBar: React.FC<LocationBarProps> = ({
       clearTimeout(debounceTimerRef.current);
     }
 
+    searchSeqRef.current += 1;
+    const currentSeq = searchSeqRef.current;
+
     if (!val.trim()) {
+      setIsSearching(false);
       setSearchResults([]);
       setIsDropdownOpen(false);
       return;
@@ -57,12 +71,16 @@ export const LocationBar: React.FC<LocationBarProps> = ({
     debounceTimerRef.current = setTimeout(async () => {
       try {
         const results = await searchCities(val);
+        if (currentSeq !== searchSeqRef.current) return;
         setSearchResults(results);
         setIsDropdownOpen(true);
       } catch (err) {
+        if (currentSeq !== searchSeqRef.current) return;
         console.error(err);
       } finally {
-        setIsSearching(false);
+        if (currentSeq === searchSeqRef.current) {
+          setIsSearching(false);
+        }
       }
     }, 350);
   };
@@ -71,13 +89,17 @@ export const LocationBar: React.FC<LocationBarProps> = ({
   const handleGetCurrentLocation = async () => {
     setIsLocating(true);
     setErrorMessage(null);
+    if (errorTimerRef.current) {
+      clearTimeout(errorTimerRef.current);
+    }
     try {
       const loc = await getCurrentLocation();
       saveLocation(loc);
       onLocationChange(loc);
-    } catch (err: any) {
-      setErrorMessage(err.message || '현재 위치를 불러올 수 없습니다.');
-      setTimeout(() => setErrorMessage(null), 4000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '현재 위치를 불러올 수 없습니다.';
+      setErrorMessage(msg);
+      errorTimerRef.current = setTimeout(() => setErrorMessage(null), 4000);
     } finally {
       setIsLocating(false);
     }

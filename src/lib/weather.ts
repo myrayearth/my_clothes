@@ -5,7 +5,7 @@ import {
   TimeSlotWeatherItem,
   DailyForecastItem,
 } from '@/types/weather';
-import { getEffectiveDateString } from './dateUtils';
+import { getEffectiveDateStringForTimeZone, getWeekdayIndexFromIsoDate } from './dateUtils';
 
 /**
  * WMO Weather Code 한국어 명칭 및 아이콘 타입 매핑
@@ -30,10 +30,16 @@ export function getWeatherInterpretation(code: number): {
     case 53:
     case 55:
       return { label: '이슬비', iconName: 'cloud-rain' };
+    case 56:
+    case 57:
+      return { label: '어는 이슬비', iconName: 'cloud-rain' };
     case 61:
     case 63:
     case 65:
       return { label: '비', iconName: 'cloud-rain' };
+    case 66:
+    case 67:
+      return { label: '어는 비', iconName: 'cloud-rain' };
     case 71:
     case 73:
     case 75:
@@ -104,11 +110,19 @@ export const findHourlyIndex = (times: string[], targetDateStr: string, hour: nu
  * Open-Meteo Raw 응답에서 새벽 02:00 롤오버 기준 D-day의 08시, 13시, 19시 및 미래(D+1 ~ D+6) 일별 예보 추출
  */
 export function processWeatherData(raw: ForecastApiResponse): ProcessedWeatherData {
+  if (!raw?.hourly?.time?.length || !raw?.daily?.time?.length) {
+    throw new Error('유효하지 않은 날씨 API 응답 형식입니다.');
+  }
+
   const { hourly, daily } = raw;
   const now = new Date();
 
-  // [새벽 02:00 롤오버 기준] 당일 유효 D-day 날짜 문자열 (YYYY-MM-DD)
-  const todayStr = getEffectiveDateString(now);
+  // [새벽 02:00 롤오버 기준] 검색된 도시의 현지 타임존(raw.timezone) 기준 날짜·시각 산출
+  const {
+    actualDateStr: actualTodayStr,
+    effectiveDateStr: todayStr,
+    hour: currentHour,
+  } = getEffectiveDateStringForTimeZone(now, raw.timezone);
 
   // 08:00, 13:00, 19:00 추출
   const targetSlots: TargetTimeSlot[] = ['08:00', '13:00', '19:00'];
@@ -133,8 +147,7 @@ export function processWeatherData(raw: ForecastApiResponse): ProcessedWeatherDa
   });
 
   // 현재 시간(실시간)과 가장 일치하는 기온 계산
-  const actualTodayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const currentHourlyIndex = findHourlyIndex(hourly.time, actualTodayStr, now.getHours());
+  const currentHourlyIndex = findHourlyIndex(hourly.time, actualTodayStr, currentHour);
 
   const currentTemp = Math.round(hourly.temperature_2m[currentHourlyIndex] ?? 16);
   const currentApparentTemp = Math.round(
@@ -174,8 +187,8 @@ export function processWeatherData(raw: ForecastApiResponse): ProcessedWeatherDa
 
   const dailyForecast: DailyForecastItem[] = futureIndices.map((idx) => {
     const dateStr = daily.time[idx];
-    const d = new Date(dateStr);
-    const dayName = `${dayNames[d.getDay()]}요일`;
+    const weekdayIndex = getWeekdayIndexFromIsoDate(dateStr);
+    const dayName = `${dayNames[weekdayIndex]}요일`;
     const code = daily.weather_code[idx] ?? 0;
     const tempMax = Math.round(daily.temperature_2m_max[idx] ?? 20);
     const tempMin = Math.round(daily.temperature_2m_min[idx] ?? 10);
@@ -196,6 +209,8 @@ export function processWeatherData(raw: ForecastApiResponse): ProcessedWeatherDa
     };
   });
 
+  const parsedEffectiveDay = parseInt(todayStr.split('-')[2] ?? '', 10);
+
   return {
     currentTemp,
     currentApparentTemp,
@@ -205,5 +220,9 @@ export function processWeatherData(raw: ForecastApiResponse): ProcessedWeatherDa
     todayMin,
     timeSlots: timeSlotsResult as Record<TargetTimeSlot, TimeSlotWeatherItem>,
     dailyForecast,
+    timezone: raw.timezone,
+    effectiveDate: todayStr,
+    effectiveDayNumber: Number.isNaN(parsedEffectiveDay) ? undefined : parsedEffectiveDay,
+    currentIsDay: currentHour >= 6 && currentHour < 19,
   };
 }

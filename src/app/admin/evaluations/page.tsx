@@ -5,13 +5,15 @@ import Link from 'next/link';
 import { AdminGuard } from '@/components/auth/AdminGuard';
 import {
   fetchTemperatureEvaluations,
-  updateTemperatureEvaluation,
   deleteTemperatureEvaluation,
   createTemperatureEvaluation,
+  syncOutfitLogFromEvaluation,
 } from '@/lib/storage';
 import { TemperatureEvaluation, UserCondition } from '@/types/database';
 import { ADMIN_EMAIL } from '@/lib/auth';
 import { formatScoreTemp } from '@/lib/matcher';
+import { getOutfitRuleByTemperature } from '@/lib/outfit';
+import { calculateTotalInsulation } from '@/lib/insulation';
 import {
   Shirt,
   Thermometer,
@@ -41,7 +43,7 @@ import {
 
 import outfitRulesData from '@/data/outfitRules.json';
 import { OutfitRuleStep } from '@/types/outfit';
-import { isDiscontinuedItem } from '@/lib/dataMigration';
+import { isDiscontinuedItem, parseOuterItems } from '@/lib/dataMigration';
 import { EvaluationEditModal } from '@/components/outfit/EvaluationEditModal';
 
 // outfitRules.json 11단계 룰셋 데이터로부터 동적 매핑 생성 (하드코딩 제거 및 일원화)
@@ -65,14 +67,15 @@ const TEMP_TIERS = outfitRules.map((rule) => {
 });
 
 function getTempTierInfo(temp: number) {
-  // 1차: 실수 범위 직접 매핑 (target_temp >= min && target_temp <= max)
-  let matched = TEMP_TIERS.find((t) => temp >= t.min && temp <= t.max);
-  // 2차: 반올림 정수 매핑 (누락 방지)
-  if (!matched) {
-    const rounded = Math.round(temp);
-    matched = TEMP_TIERS.find((t) => rounded >= Math.floor(t.min) && rounded <= Math.ceil(t.max));
-  }
-  return matched || { min: temp, max: temp, label: `${temp}°C`, desc: '' };
+  const rule = getOutfitRuleByTemperature(temp);
+  return (
+    TEMP_TIERS.find((t) => t.label === rule.label) || {
+      min: rule.min_temp,
+      max: rule.max_temp,
+      label: rule.label,
+      desc: '',
+    }
+  );
 }
 
 export default function TemperatureEvaluationsAdminPage() {
@@ -97,6 +100,7 @@ function EvaluationsDashboardContent() {
   // 모달 상태
   const [editingItem, setEditingItem] = useState<TemperatureEvaluation | null>(null);
   const [deletingItem, setDeletingItem] = useState<TemperatureEvaluation | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
@@ -112,8 +116,9 @@ function EvaluationsDashboardContent() {
       } else {
         setEvaluations(res.data);
       }
-    } catch (err: any) {
-      setError(err.message || '데이터를 가져오는 중 오류가 발생했습니다.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '데이터를 가져오는 중 오류가 발생했습니다.';
+      setError(message);
     } finally {
       setIsLoading(false);
     }
@@ -160,15 +165,8 @@ function EvaluationsDashboardContent() {
 
       // 4. 기온 구간 필터 (outfitRules.json 직접 연동 11단계 룰셋)
       if (filterTempTier !== 'all') {
-        const tier = TEMP_TIERS.find((t) => t.label === filterTempTier);
-        if (tier) {
-          const isMatched =
-            (item.target_temp >= tier.min && item.target_temp <= tier.max) ||
-            (Math.round(item.target_temp) >= Math.floor(tier.min) &&
-              Math.round(item.target_temp) <= Math.ceil(tier.max));
-          if (!isMatched) {
-            return false;
-          }
+        if (getOutfitRuleByTemperature(item.target_temp).label !== filterTempTier) {
+          return false;
         }
       }
 
@@ -215,13 +213,9 @@ function EvaluationsDashboardContent() {
   // 기온 구간별 분포 통계 (outfitRules.json 연동 11단계 룰셋)
   const tierDistribution = useMemo(() => {
     return TEMP_TIERS.map((tier) => {
-      const itemsInTier = evaluations.filter((e) => {
-        return (
-          (e.target_temp >= tier.min && e.target_temp <= tier.max) ||
-          (Math.round(e.target_temp) >= Math.floor(tier.min) &&
-            Math.round(e.target_temp) <= Math.ceil(tier.max))
-        );
-      });
+      const itemsInTier = evaluations.filter(
+        (e) => getOutfitRuleByTemperature(e.target_temp).label === tier.label
+      );
       const count = itemsInTier.length;
       const avgOffset =
         count > 0
@@ -274,52 +268,25 @@ function EvaluationsDashboardContent() {
     }
   };
 
-  // 항목 수정 제출
-  const handleEditSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingItem) return;
-
-    setIsSubmitting(true);
-    try {
-      const res = await updateTemperatureEvaluation(editingItem.id, {
-        score: editingItem.score,
-        condition: editingItem.condition,
-        memo: editingItem.memo,
-        selected_outer: editingItem.selected_outer,
-        target_temp: editingItem.target_temp,
-        apparent_temp: editingItem.apparent_temp,
-      });
-
-      if (res.success) {
-        setActionSuccessMsg('평가 데이터가 성공적으로 수정되었습니다.');
-        setEditingItem(null);
-        await loadData();
-      } else {
-        alert(res.error || '수정에 실패했습니다.');
-      }
-    } catch (err: any) {
-      alert(err.message || '오류가 발생했습니다.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
   // 항목 삭제 처리
   const handleDeleteConfirm = async () => {
     if (!deletingItem) return;
 
     setIsSubmitting(true);
+    setDeleteError(null);
     try {
       const res = await deleteTemperatureEvaluation(deletingItem);
       if (res.success) {
         setActionSuccessMsg('평가 데이터가 성공적으로 삭제되었습니다 (과거 착용 기록 및 캐시 동기화 완료).');
         setDeletingItem(null);
+        setDeleteError(null);
         await loadData();
       } else {
-        alert(res.error || '삭제에 실패했습니다.');
+        setDeleteError(res.error || '삭제에 실패했습니다.');
       }
-    } catch (err: any) {
-      alert(err.message || '오류가 발생했습니다.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '오류가 발생했습니다.';
+      setDeleteError(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -689,19 +656,28 @@ function EvaluationsDashboardContent() {
                       {/* 선택 복장 */}
                       <td className="py-3 px-4 min-w-[180px]">
                         <div className="space-y-0.5 text-[11px]">
-                          {item.selected_outer && item.selected_outer !== '없음' && (
-                            <div>
-                              <span className="text-slate-400 mr-1">[외투]</span>
-                              <span className="font-medium text-slate-800">
-                                {item.selected_outer}
-                                {isDiscontinuedItem(item.selected_outer) && (
-                                   <span className="ml-1 text-[9px] text-slate-500 bg-slate-200 px-1 py-0.2 rounded">
-                                    [단종/구버전]
-                                  </span>
-                                )}
-                              </span>
-                            </div>
-                          )}
+                          {(() => {
+                            const outerItems = parseOuterItems(item.selected_outer);
+                            if (outerItems.length === 0) return null;
+                            return (
+                              <div>
+                                <span className="text-slate-400 mr-1">[외투]</span>
+                                <span className="font-medium text-slate-800">
+                                  {outerItems.map((o, idx) => (
+                                    <span key={idx}>
+                                      {idx > 0 && ', '}
+                                      {o}
+                                      {isDiscontinuedItem(o) && (
+                                        <span className="ml-0.5 text-[9px] text-slate-500 bg-slate-200 px-1 py-0.2 rounded">
+                                          [단종/구버전]
+                                        </span>
+                                      )}
+                                    </span>
+                                  ))}
+                                </span>
+                              </div>
+                            );
+                          })()}
                           {item.selected_top && item.selected_top.length > 0 && (
                             <div>
                               <span className="text-slate-400 mr-1">[상의]</span>
@@ -786,7 +762,10 @@ function EvaluationsDashboardContent() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setDeletingItem(item)}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeletingItem(item);
+                            }}
                             className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 border border-rose-200/80 rounded-lg transition-all shadow-2xs active:scale-95 cursor-pointer"
                             title="데이터 삭제"
                           >
@@ -834,12 +813,22 @@ function EvaluationsDashboardContent() {
                 <div><strong>기온:</strong> {deletingItem.target_temp}°C</div>
                 <div><strong>체감 점수:</strong> {formatScoreTemp(deletingItem.score)}</div>
               </div>
+              {deleteError && (
+                <div className="mt-2.5 p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-left text-[11px] text-rose-700 font-medium flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{deleteError}</span>
+                </div>
+              )}
             </div>
             <div className="flex items-center justify-center gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setDeletingItem(null)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl flex-1"
+                disabled={isSubmitting}
+                onClick={() => {
+                  setDeleteError(null);
+                  setDeletingItem(null);
+                }}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl flex-1 disabled:opacity-50"
               >
                 취소
               </button>
@@ -860,6 +849,9 @@ function EvaluationsDashboardContent() {
       <ManualAddModal
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
+        onPartialCreated={() => {
+          void loadData();
+        }}
         onSaved={async () => {
           setIsAddModalOpen(false);
           setActionSuccessMsg('신규 평가 데이터가 등록되었습니다.');
@@ -875,74 +867,166 @@ function ManualAddModal({
   isOpen,
   onClose,
   onSaved,
+  onPartialCreated,
 }: {
   isOpen: boolean;
   onClose: () => void;
   onSaved: () => void;
+  onPartialCreated?: () => void;
 }) {
   const [userName, setUserName] = useState<string>('관리자 테스트');
   const [targetTemp, setTargetTemp] = useState<number>(15.0);
   const [apparentTemp, setApparentTemp] = useState<number>(14.0);
   const [timeSlot, setTimeSlot] = useState<string>('13:00');
-  const [outer, setOuter] = useState<string>('가디건');
-  const [top, setTop] = useState<string>('셔츠');
-  const [bottom, setBottom] = useState<string>('청바지');
+  const [outer, setOuter] = useState<string>('얇은 가디건');
+  const [top, setTop] = useState<string>('얇은 셔츠');
+  const [bottom, setBottom] = useState<string>('기본 긴바지');
   const [score, setScore] = useState<number>(0);
   const [condition, setCondition] = useState<UserCondition>('정상');
   const [memo, setMemo] = useState<string>('관리자 수동 벤치마크 데이터');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [partialRecord, setPartialRecord] = useState<TemperatureEvaluation | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setPartialRecord(null);
+      setSubmitError(null);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const handleModalClose = () => {
+    if (partialRecord) {
+      onPartialCreated?.();
+    }
+    setPartialRecord(null);
+    setSubmitError(null);
+    onClose();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
+    setSubmitError(null);
+
     try {
+      if (partialRecord) {
+        const retryRes = await syncOutfitLogFromEvaluation(partialRecord);
+        if (retryRes.success) {
+          setPartialRecord(null);
+          setSubmitError(null);
+          onSaved();
+        } else {
+          setSubmitError(
+            retryRes.error || '과거 착용 기록(outfit_logs) 동기화 재시도에 실패했습니다.'
+          );
+        }
+        return;
+      }
+
+      const outerItems = parseOuterItems(outer);
+      const selectedOuterStr = outerItems.join(', ') || '없음';
+      const selectedTopArr = Array.from(
+        new Set(
+          top
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      const selectedBottomArr = Array.from(
+        new Set(
+          bottom
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      const totalInsulationScore = calculateTotalInsulation({
+        outer: outerItems,
+        top: selectedTopArr,
+        bottom: selectedBottomArr,
+        items: [],
+      });
+
       const res = await createTemperatureEvaluation({
         user_name: userName.trim() || '관리자',
         location_name: '서울특별시, 대한민국',
         target_temp: targetTemp,
         apparent_temp: apparentTemp,
         time_slot: timeSlot,
-        selected_outer: outer,
-        selected_top: top ? top.split(',').map((s) => s.trim()) : [],
-        selected_bottom: bottom ? bottom.split(',').map((s) => s.trim()) : [],
+        selected_outer: selectedOuterStr,
+        selected_top: selectedTopArr,
+        selected_bottom: selectedBottomArr,
         selected_items: [],
         score,
         condition,
         memo: memo.trim() || null,
+        total_insulation_score: totalInsulationScore,
       });
 
       if (res.success) {
+        setPartialRecord(null);
+        setSubmitError(null);
         onSaved();
+      } else if (res.partialSuccess && res.data) {
+        setPartialRecord(res.data);
+        setSubmitError(
+          res.error ||
+            '온도별 평가는 저장되었으나 과거 착용 기록(outfit_logs) 동기화에 실패했습니다. 아래 버튼으로 동기화만 재시도하세요.'
+        );
       } else {
-        alert(res.error || '등록 실패');
+        setSubmitError(res.error || '등록에 실패했습니다.');
       }
-    } catch (e: any) {
-      alert(e.message || '오류 발생');
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : '오류 발생';
+      setSubmitError(message);
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  const isLockedForRetry = isSubmitting || Boolean(partialRecord);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white rounded-3xl shadow-xl max-w-md w-full p-6 space-y-4 border border-slate-200">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h3 className="text-base font-bold text-slate-900">신규 평가 데이터 등록</h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+          <button
+            type="button"
+            onClick={handleModalClose}
+            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3 text-xs">
+          {submitError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-rose-800 font-medium">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p>{submitError}</p>
+                {partialRecord && (
+                  <p className="text-[11px] text-rose-600">
+                    이미 생성된 평가(ID: {partialRecord.id.slice(0, 8)}…)를 중복 생성하지 않고 동기화만 재시도합니다.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="block text-slate-600 font-bold mb-1">사용자명</label>
             <input
               type="text"
               value={userName}
               onChange={(e) => setUserName(e.target.value)}
-              className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+              disabled={isLockedForRetry}
+              className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
               required
             />
           </div>
@@ -955,7 +1039,8 @@ function ManualAddModal({
                 step="0.1"
                 value={targetTemp}
                 onChange={(e) => setTargetTemp(parseFloat(e.target.value) || 0)}
-                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+                disabled={isLockedForRetry}
+                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
               />
             </div>
             <div>
@@ -965,7 +1050,8 @@ function ManualAddModal({
                 step="0.1"
                 value={apparentTemp}
                 onChange={(e) => setApparentTemp(parseFloat(e.target.value) || 0)}
-                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+                disabled={isLockedForRetry}
+                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
               />
             </div>
           </div>
@@ -976,7 +1062,8 @@ function ManualAddModal({
               <select
                 value={timeSlot}
                 onChange={(e) => setTimeSlot(e.target.value)}
-                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+                disabled={isLockedForRetry}
+                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
               >
                 <option value="08:00">08:00 (아침)</option>
                 <option value="13:00">13:00 (낮)</option>
@@ -988,7 +1075,8 @@ function ManualAddModal({
               <select
                 value={condition}
                 onChange={(e) => setCondition(e.target.value as UserCondition)}
-                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+                disabled={isLockedForRetry}
+                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
               >
                 <option value="정상">정상</option>
                 <option value="피곤">피곤</option>
@@ -1004,7 +1092,8 @@ function ManualAddModal({
               type="text"
               value={outer}
               onChange={(e) => setOuter(e.target.value)}
-              className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+              disabled={isLockedForRetry}
+              className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
             />
           </div>
 
@@ -1015,7 +1104,8 @@ function ManualAddModal({
                 type="text"
                 value={top}
                 onChange={(e) => setTop(e.target.value)}
-                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+                disabled={isLockedForRetry}
+                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
               />
             </div>
             <div>
@@ -1024,7 +1114,8 @@ function ManualAddModal({
                 type="text"
                 value={bottom}
                 onChange={(e) => setBottom(e.target.value)}
-                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+                disabled={isLockedForRetry}
+                className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
               />
             </div>
           </div>
@@ -1040,7 +1131,8 @@ function ManualAddModal({
               step="1"
               value={score}
               onChange={(e) => setScore(parseInt(e.target.value, 10))}
-              className="w-full"
+              disabled={isLockedForRetry}
+              className="w-full disabled:opacity-60"
             />
           </div>
 
@@ -1050,24 +1142,32 @@ function ManualAddModal({
               rows={2}
               value={memo}
               onChange={(e) => setMemo(e.target.value)}
-              className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl"
+              disabled={isLockedForRetry}
+              className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl disabled:opacity-60"
             />
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
-              onClick={onClose}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl"
+              onClick={handleModalClose}
+              disabled={isSubmitting}
+              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl disabled:opacity-50"
             >
-              취소
+              {partialRecord ? '닫기' : '취소'}
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl disabled:opacity-50"
             >
-              {isSubmitting ? '등록 중...' : '등록하기'}
+              {isSubmitting
+                ? partialRecord
+                  ? '동기화 중...'
+                  : '등록 중...'
+                : partialRecord
+                ? '동기화 재시도'
+                : '등록하기'}
             </button>
           </div>
         </form>

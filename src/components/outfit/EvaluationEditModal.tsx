@@ -14,8 +14,8 @@ import {
 import { getOutfitRuleByTemperature } from '@/lib/outfit';
 import { formatScoreTemp } from '@/lib/matcher';
 import { updateOutfitLog } from '@/lib/storage';
-import { isDiscontinuedItem } from '@/lib/dataMigration';
-import { X, Check, Shirt, Sparkles, AlertCircle, Save, Loader2 } from 'lucide-react';
+import { isDiscontinuedItem, parseOuterItems } from '@/lib/dataMigration';
+import { X, Shirt, Sparkles, AlertCircle, Save, Loader2 } from 'lucide-react';
 
 interface EvaluationEditModalProps {
   isOpen: boolean;
@@ -67,20 +67,50 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
     );
   }
 
-  // 초기 폼 상태 초기화
-  const initialTop = Array.isArray(record.selected_top)
-    ? record.selected_top
-    : [record.selected_top].filter(Boolean) as string[];
-  const initialBottom = Array.isArray(record.selected_bottom)
-    ? record.selected_bottom
-    : [record.selected_bottom].filter(Boolean) as string[];
-  const initialItems = Array.isArray(record.selected_items)
-    ? record.selected_items
-    : [];
+  return (
+    <EvaluationEditModalContent
+      key={record.id}
+      onClose={onClose}
+      record={record}
+      onSuccess={onSuccess}
+      gender={gender}
+    />
+  );
+};
 
-  const [outer, setOuter] = useState<string>(record.selected_outer || '없음');
+interface EvaluationEditModalContentProps {
+  onClose: () => void;
+  record: OutfitLog | TemperatureEvaluation;
+  onSuccess?: () => void;
+  gender: UserGender;
+}
+
+function normalizeStringList(value: string[] | string | null | undefined): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()));
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return [value.trim()];
+  }
+  return [];
+}
+
+const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
+  onClose,
+  record,
+  onSuccess,
+  gender,
+}) => {
+  const initialOuter = parseOuterItems(record.selected_outer);
+  const initialTop = normalizeStringList(record.selected_top);
+  const initialBottom = normalizeStringList(record.selected_bottom);
+  const initialItems = normalizeStringList(record.selected_items);
+
+  const [outer, setOuter] = useState<string[]>(initialOuter);
   const [top, setTop] = useState<string[]>(initialTop.length > 0 ? initialTop : ['기본 반팔']);
-  const [bottom, setBottom] = useState<string[]>(initialBottom.length > 0 ? initialBottom : ['기본 긴바지']);
+  const [bottom, setBottom] = useState<string[]>(
+    initialBottom.length > 0 ? initialBottom : ['기본 긴바지']
+  );
   const [items, setItems] = useState<string[]>(initialItems);
   const [score, setScore] = useState<number>(record.score ?? 0);
   const [condition, setCondition] = useState<UserCondition>(record.condition || '정상');
@@ -90,18 +120,12 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
 
   // record 변경 시 내부 폼 상태 재동기화
   useEffect(() => {
-    if (!record) return;
-    const rTop = Array.isArray(record.selected_top)
-      ? record.selected_top
-      : [record.selected_top].filter(Boolean) as string[];
-    const rBottom = Array.isArray(record.selected_bottom)
-      ? record.selected_bottom
-      : [record.selected_bottom].filter(Boolean) as string[];
-    const rItems = Array.isArray(record.selected_items)
-      ? record.selected_items
-      : [];
+    const rOuter = parseOuterItems(record.selected_outer);
+    const rTop = normalizeStringList(record.selected_top);
+    const rBottom = normalizeStringList(record.selected_bottom);
+    const rItems = normalizeStringList(record.selected_items);
 
-    setOuter(record.selected_outer || '없음');
+    setOuter(rOuter);
     setTop(rTop.length > 0 ? rTop : ['기본 반팔']);
     setBottom(rBottom.length > 0 ? rBottom : ['기본 긴바지']);
     setItems(rItems);
@@ -111,16 +135,14 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
     setErrorMessage(null);
   }, [record]);
 
-  const effectiveGender: UserGender = (record as any)?.gender || gender || 'male';
+  const effectiveGender: UserGender = record.gender || gender || 'male';
 
   // 성별 필터링이 적용된 표준 옵션 목록 + 현재 선택된 과거/단종 아이템 보존
   const outerOptions = useMemo(() => {
     const list = STANDARD_ITEMS.filter((i) => i.category === 'outer').map((i) => i.name);
-    const standard = ['없음', ...filterItemsByGender(list, effectiveGender)];
-    if (outer && outer !== '없음' && !standard.includes(outer)) {
-      return [...standard, outer];
-    }
-    return standard;
+    const standard = filterItemsByGender(list, effectiveGender);
+    const legacy = outer.filter((o) => o && o !== '없음' && !standard.includes(o));
+    return ['없음', ...standard, ...legacy];
   }, [effectiveGender, outer]);
 
   const topOptions = useMemo(() => {
@@ -147,7 +169,7 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
   // 실시간 보온 수치 및 커버 기온 재계산
   const totalScore = useMemo(() => {
     return calculateTotalInsulation({
-      outer: outer === '없음' ? '' : outer,
+      outer,
       top,
       bottom,
       items,
@@ -174,8 +196,10 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
   );
 
   // 단종/과거 아이템 여부와 무관하게 문자열 값(Value) 자체를 기준으로 안전하게 단일 항목 제거
-  const handleRemoveItem = (category: 'top' | 'bottom' | 'items', itemName: string) => {
-    if (category === 'top') {
+  const handleRemoveItem = (category: 'outer' | 'top' | 'bottom' | 'items', itemName: string) => {
+    if (category === 'outer') {
+      setOuter((prev) => prev.filter((name) => name !== itemName));
+    } else if (category === 'top') {
       if (top.length <= 1) return; // 상의 최소 1개 유지
       setTop((prev) => prev.filter((name) => name !== itemName));
     } else if (category === 'bottom') {
@@ -186,16 +210,12 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
     }
   };
 
-  const handleClearOuter = () => {
-    setOuter('없음');
-  };
-
   const handleOuterSelect = (opt: string) => {
-    if (outer === opt) {
-      setOuter('없음');
-    } else {
-      setOuter(opt);
+    if (opt === '없음') {
+      setOuter([]);
+      return;
     }
+    setOuter((prev) => (prev.includes(opt) ? prev.filter((o) => o !== opt) : [...prev, opt]));
   };
 
   // 상의 다중 선택 토글 (문자열 값 기준 필터링, 최소 1개 유지)
@@ -244,13 +264,13 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
     setErrorMessage(null);
 
     const updates = {
-      selected_outer: outer === '없음' ? '' : outer,
+      selected_outer: outer.length > 0 ? outer.join(', ') : '없음',
       selected_top: top,
       selected_bottom: bottom,
       selected_items: items,
       score,
       condition,
-      memo: memo.trim() || undefined,
+      memo: memo.trim() || null,
       total_insulation_score: totalScore,
     };
 
@@ -260,10 +280,15 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
         onSuccess?.();
         onClose();
       } else {
-        setErrorMessage(res.error || '수정 저장에 실패했습니다.');
+        const tableInfo =
+          res.failedTables && res.failedTables.length > 0
+            ? ` (실패 대상: ${res.failedTables.join(', ')})`
+            : '';
+        setErrorMessage(`${res.error || '수정 저장에 실패했습니다.'}${tableInfo}`);
       }
-    } catch (err: any) {
-      setErrorMessage(err.message || '저장 중 오류가 발생했습니다.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '저장 중 오류가 발생했습니다.';
+      setErrorMessage(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -348,26 +373,31 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
             </div>
           </div>
 
-          {/* 1. 외투 (단일 선택) */}
+          {/* 1. 외투 (다중 선택) */}
           <div>
             <div className="flex items-center justify-between mb-1.5 flex-wrap gap-1">
-              <span className="text-slate-700 font-bold">외투 (단일 선택)</span>
-              <div className="flex items-center gap-1.5">
-                {outer && outer !== '없음' ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-semibold">
-                    <span>{outer}</span>
-                    {isDiscontinuedItem(outer) && (
-                      <span className="text-[9px] bg-rose-100 text-rose-700 px-1 rounded font-bold">단종</span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleClearOuter}
-                      className="p-0.5 hover:bg-blue-200/60 rounded text-blue-600 hover:text-blue-900 transition-colors"
-                      title="외투 선택 해제"
+              <span className="text-slate-700 font-bold">외투 (다중 선택)</span>
+              <div className="flex items-center flex-wrap gap-1 justify-end">
+                {outer.length > 0 ? (
+                  outer.map((item) => (
+                    <span
+                      key={item}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-semibold"
                     >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
+                      <span>{item}</span>
+                      {isDiscontinuedItem(item) && (
+                        <span className="text-[9px] bg-rose-100 text-rose-700 px-1 rounded font-bold">단종</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveItem('outer', item)}
+                        className="p-0.5 hover:bg-blue-200/60 rounded text-blue-600 hover:text-blue-900 transition-colors"
+                        title={`${item} 삭제`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))
                 ) : (
                   <span className="text-slate-400 text-xs">없음</span>
                 )}
@@ -375,7 +405,7 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
             </div>
             <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-1.5 border border-slate-200 rounded-xl bg-slate-50/50 scrollbar-thin">
               {outerOptions.map((opt) => {
-                const isSelected = outer === opt;
+                const isSelected = opt === '없음' ? outer.length === 0 : outer.includes(opt);
                 const isRecommended = opt !== '없음' && (rule.recommend.outer === opt || rule.outer.includes(opt));
                 const isDiscontinued = isDiscontinuedItem(opt);
 

@@ -12,6 +12,7 @@ interface TimeSlotTabsProps {
   title?: string;
   badge?: React.ReactNode;
   visibleSlots?: TargetTimeSlot[];
+  currentIsDay?: boolean;
 }
 
 const slotMeta: Record<
@@ -47,6 +48,7 @@ export const TimeSlotTabs: React.FC<TimeSlotTabsProps> = ({
   title = '시간대별 날씨 및 추천 옷차림',
   badge,
   visibleSlots = ['current', '08:00', '13:00', '19:00'],
+  currentIsDay,
 }) => {
   const slots: TargetTimeSlot[] = visibleSlots;
   const fullCardRef = useRef<HTMLDivElement>(null);
@@ -149,7 +151,7 @@ export const TimeSlotTabs: React.FC<TimeSlotTabsProps> = ({
                 <div className="flex items-center justify-center gap-1 my-1">
                   <WeatherIcon
                     weatherCode={item.weatherCode}
-                    isDay={slot === '19:00' ? false : slot === '08:00' || slot === '13:00' ? true : undefined}
+                    isDay={slot === '19:00' ? false : slot === '08:00' || slot === '13:00' ? true : currentIsDay}
                     size={22}
                     className="shrink-0"
                   />
@@ -224,7 +226,7 @@ export const TimeSlotTabs: React.FC<TimeSlotTabsProps> = ({
                   >
                     <WeatherIcon
                       weatherCode={item.weatherCode}
-                      isDay={slot === '19:00' ? false : slot === '08:00' || slot === '13:00' ? true : undefined}
+                      isDay={slot === '19:00' ? false : slot === '08:00' || slot === '13:00' ? true : currentIsDay}
                       size={14}
                       className="shrink-0"
                     />
