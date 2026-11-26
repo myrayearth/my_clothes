@@ -57,4 +57,5 @@ export interface ProcessedWeatherData {
   effectiveDate?: string;
   effectiveDayNumber?: number;
   currentIsDay?: boolean;
+  fetchedHour?: number;
 }

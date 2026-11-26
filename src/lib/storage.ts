@@ -11,6 +11,94 @@ export interface StorageMutationMeta {
   recordId?: string;
 }
 
+type SyncTargetTable = 'outfit_logs' | 'temperature_evaluations';
+
+const DB_PAGE_SIZE = 500;
+const DB_MAX_PAGES = 50;
+
+interface PaginatedFetchResult<T> {
+  data: T[];
+  complete: boolean;
+  error?: string;
+}
+
+async function fetchPaginatedRows<T extends { id?: string }>(
+  fetchPage: (
+    from: number,
+    to: number
+  ) => Promise<{ data: T[] | null; error: { message: string } | null }>
+): Promise<PaginatedFetchResult<T>> {
+  const collected: T[] = [];
+  const seenIds = new Set<string>();
+
+  for (let page = 0; page < DB_MAX_PAGES; page++) {
+    const from = page * DB_PAGE_SIZE;
+    const to = from + DB_PAGE_SIZE - 1;
+    const { data, error } = await fetchPage(from, to);
+
+    if (error) {
+      return {
+        data: collected,
+        complete: false,
+        error: error.message,
+      };
+    }
+
+    const batch = data ?? [];
+    for (const row of batch) {
+      if (!row.id || !seenIds.has(row.id)) {
+        if (row.id) seenIds.add(row.id);
+        collected.push(row);
+      }
+    }
+
+    if (batch.length < DB_PAGE_SIZE) {
+      return {
+        data: collected,
+        complete: true,
+      };
+    }
+  }
+
+  return {
+    data: collected,
+    complete: false,
+  };
+}
+
+function isRemoteCachedLog(log: Pick<OutfitLog, 'id'>): boolean {
+  return Boolean(log.id && isUuid(log.id));
+}
+
+function pruneStaleRemoteLocalLogs(
+  targetNames: string[],
+  validRemoteIds: Set<string>
+): void {
+  if (typeof window === 'undefined' || targetNames.length === 0) return;
+  try {
+    const raw = localStorage.getItem(LOCAL_LOGS_KEY);
+    if (!raw) return;
+    const logs: OutfitLog[] = JSON.parse(raw);
+    if (!Array.isArray(logs)) return;
+
+    let pruned = false;
+    const nextLogs = logs.filter((l) => {
+      const inTargetScope = Boolean(l.user_name && targetNames.includes(l.user_name));
+      if (inTargetScope && isRemoteCachedLog(l) && !validRemoteIds.has(l.id)) {
+        pruned = true;
+        return false;
+      }
+      return true;
+    });
+
+    if (pruned) {
+      localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(nextLogs));
+    }
+  } catch (e) {
+    console.warn('pruneStaleRemoteLocalLogs error:', e);
+  }
+}
+
 type OutfitLogUpdatePayload = Partial<
   Pick<
     OutfitLog,
@@ -523,43 +611,66 @@ export async function fetchAllOutfitLogs(
     ? undefined
     : userId || getSavedActiveUserId() || undefined;
   const isGuest = !activeUserId || isExplicitGuestName || !userName;
+  const targetNames = isGuest
+    ? ['게스트', '기본 사용자']
+    : userName === '레이' || userName === 'Ray'
+    ? ['레이', 'Ray']
+    : userName
+    ? [userName]
+    : [];
   const localLogs = getLocalLogs();
   let dbLogs: OutfitLog[] = [];
+  let personalQueryComplete = false;
+  const personalDbIds = new Set<string>();
 
-  // 1. Supabase DB 조회 (커뮤니티 포함 시에도 본인 전체 기록을 별도 쿼리로 병렬 보장)
-  if (supabase) {
+  // 1. Supabase DB 조회 (커뮤니티 포함 시에도 본인 전체 기록을 페이지네이션으로 누락 없이 보장)
+  const client = supabase;
+  if (client) {
     try {
-      const targetNames = isGuest
-        ? ['게스트', '기본 사용자']
-        : userName === '레이' || userName === 'Ray'
-        ? ['레이', 'Ray']
-        : userName
-        ? [userName]
-        : [];
-
-      let personalQuery = supabase.from('outfit_logs').select('*');
-      if (targetNames.length > 0) {
-        personalQuery = personalQuery.in('user_name', targetNames);
-      }
-      personalQuery = personalQuery.order('created_at', { ascending: false });
+      const fetchPersonalLogs = () =>
+        fetchPaginatedRows<OutfitLog>(async (from, to) => {
+          let query = client.from('outfit_logs').select('*');
+          if (targetNames.length > 0) {
+            query = query.in('user_name', targetNames);
+          }
+          const { data, error } = await query
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to);
+          return {
+            data: (data as OutfitLog[] | null) ?? null,
+            error: error ? { message: error.message } : null,
+          };
+        });
 
       if (includeCommunityLogs) {
-        const communityQuery = supabase
+        const communityQuery = client
           .from('outfit_logs')
           .select('*')
           .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
           .limit(500);
 
-        const [personalRes, communityRes] = await Promise.all([personalQuery, communityQuery]);
+        const [personalRes, communityRes] = await Promise.all([
+          fetchPersonalLogs(),
+          communityQuery,
+        ]);
+
         if (personalRes.error) {
-          console.warn('Supabase fetch personal logs failed:', personalRes.error.message);
+          console.warn('Supabase fetch personal logs failed:', personalRes.error);
+        } else if (personalRes.complete) {
+          personalQueryComplete = true;
+          for (const row of personalRes.data) {
+            if (row.id) personalDbIds.add(row.id);
+          }
         }
+
         if (communityRes.error) {
           console.warn('Supabase fetch community logs failed:', communityRes.error.message);
         }
 
         const mergedDb = [
-          ...((personalRes.data || []) as OutfitLog[]),
+          ...personalRes.data,
           ...((communityRes.data || []) as OutfitLog[]),
         ];
         const dbSeenIds = new Set<string>();
@@ -570,24 +681,49 @@ export async function fetchAllOutfitLogs(
           }
         }
       } else {
-        const { data, error } = await personalQuery;
-        if (!error && data) {
-          dbLogs = (data as OutfitLog[]).map((l) => migrateOutfitLog(l));
-        } else if (error) {
-          console.warn('Supabase fetch logs failed, using local only:', error.message);
+        const personalRes = await fetchPersonalLogs();
+        if (!personalRes.error) {
+          dbLogs = personalRes.data.map((l) => migrateOutfitLog(l));
+          if (personalRes.complete) {
+            personalQueryComplete = true;
+            for (const row of personalRes.data) {
+              if (row.id) personalDbIds.add(row.id);
+            }
+          }
+        } else {
+          console.warn('Supabase fetch logs failed, using local only:', personalRes.error);
         }
       }
     } catch (e) {
+      personalQueryComplete = false;
       console.warn('Supabase query error, using local fallback:', e);
     }
   }
 
+  // 개인 전체 쿼리가 오류 없이 완전히 완료된 경우에만 targetNames 범위 내 삭제된 원격 복제본 UUID 정리
+  if (personalQueryComplete && targetNames.length > 0) {
+    pruneStaleRemoteLocalLogs(targetNames, personalDbIds);
+  }
+
+  const effectiveLocalLogs =
+    personalQueryComplete && targetNames.length > 0
+      ? localLogs.filter((l) => {
+          const inTargetScope = Boolean(l.user_name && targetNames.includes(l.user_name));
+          if (inTargetScope && isRemoteCachedLog(l) && !personalDbIds.has(l.id)) {
+            return false;
+          }
+          return true;
+        })
+      : localLogs;
+
   // 2. 로컬스토리지 로그 필터링
   const filteredLocal = includeCommunityLogs
-    ? localLogs
+    ? effectiveLocalLogs
     : isGuest
-    ? localLogs.filter((l) => l.user_name === '게스트' || l.user_name === '기본 사용자' || !l.user_name)
-    : localLogs.filter(
+    ? effectiveLocalLogs.filter(
+        (l) => l.user_name === '게스트' || l.user_name === '기본 사용자' || !l.user_name
+      )
+    : effectiveLocalLogs.filter(
         (l) =>
           l.user_name === userName ||
           (userName === '레이' && l.user_name === 'Ray') ||
@@ -632,32 +768,55 @@ export async function fetchRecallLogs(
     : [userName];
 
   let dbLogs: OutfitLog[] = [];
-  if (supabase) {
+  const dbIds = new Set<string>();
+  let exhaustiveBand: 0 | 2.5 | 3.5 = 0;
+  let usedNarrowBand = false;
+
+  const client = supabase;
+  if (client) {
     try {
       // 1단계: ±2.5°C 쿼리
-      const { data, error } = await supabase
+      const { data, error } = await client
         .from('outfit_logs')
         .select('*')
         .in('user_name', targetNames)
         .gte('target_temp', targetTemp - 2.5)
         .lte('target_temp', targetTemp + 2.5)
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
         .limit(limit);
 
       if (!error && data && data.length > 0) {
-        dbLogs = data.map((l) => migrateOutfitLog(l));
+        dbLogs = (data as OutfitLog[]).map((l) => migrateOutfitLog(l));
+        for (const row of dbLogs) {
+          if (row.id) dbIds.add(row.id);
+        }
+        usedNarrowBand = true;
+        if (limit > 0 && data.length < limit) {
+          exhaustiveBand = 2.5;
+        }
       } else {
+        if (!error && data && data.length === 0 && limit > 0) {
+          exhaustiveBand = 2.5;
+        }
         // 2단계 폴백: ±3.5°C 확장 쿼리
-        const fallbackRes = await supabase
+        const fallbackRes = await client
           .from('outfit_logs')
           .select('*')
           .in('user_name', targetNames)
           .gte('target_temp', targetTemp - 3.5)
           .lte('target_temp', targetTemp + 3.5)
           .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
           .limit(limit);
         if (!fallbackRes.error && fallbackRes.data) {
-          dbLogs = fallbackRes.data.map((l) => migrateOutfitLog(l));
+          dbLogs = (fallbackRes.data as OutfitLog[]).map((l) => migrateOutfitLog(l));
+          for (const row of dbLogs) {
+            if (row.id) dbIds.add(row.id);
+          }
+          if (limit > 0 && fallbackRes.data.length < limit) {
+            exhaustiveBand = 3.5;
+          }
         }
       }
     } catch (e) {
@@ -665,18 +824,31 @@ export async function fetchRecallLogs(
     }
   }
 
-  // 로컬스토리지 로그와 통합
+  // 로컬스토리지 로그와 통합 (해당 기온 대역 전체가 조회된 경우 부재한 원격 복제본 UUID 부활 방지)
   const localLogs = getLocalLogs().filter((l) =>
     isGuest
       ? !l.user_name || l.user_name === '게스트' || l.user_name === '기본 사용자'
       : targetNames.includes(l.user_name)
   );
 
-  let localMatched = localLogs.filter(
+  const validLocalLogs = localLogs.filter((l) => {
+    if (exhaustiveBand > 0) {
+      const inBand =
+        l.target_temp >= targetTemp - exhaustiveBand &&
+        l.target_temp <= targetTemp + exhaustiveBand;
+      const inTargetScope = Boolean(l.user_name && targetNames.includes(l.user_name));
+      if (inBand && inTargetScope && isRemoteCachedLog(l) && !dbIds.has(l.id)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  let localMatched = validLocalLogs.filter(
     (l) => l.target_temp >= targetTemp - 2.5 && l.target_temp <= targetTemp + 2.5
   );
-  if (localMatched.length === 0) {
-    localMatched = localLogs.filter(
+  if (!usedNarrowBand && localMatched.length === 0) {
+    localMatched = validLocalLogs.filter(
       (l) => l.target_temp >= targetTemp - 3.5 && l.target_temp <= targetTemp + 3.5
     );
   }
@@ -868,23 +1040,33 @@ export async function fetchTemperatureEvaluations(): Promise<{
   data: TemperatureEvaluation[];
   error?: string;
 }> {
-  if (!supabase) {
+  const client = supabase;
+  if (!client) {
     return { data: [], error: 'Supabase 클라이언트가 설정되지 않았습니다.' };
   }
 
   try {
-    const { data, error } = await supabase
-      .from('temperature_evaluations')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const paginated = await fetchPaginatedRows<TemperatureEvaluation>(async (from, to) => {
+      const { data, error } = await client
+        .from('temperature_evaluations')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to);
 
-    if (error) {
-      console.error('fetchTemperatureEvaluations error:', error);
-      return { data: [], error: error.message };
+      return {
+        data: (data as TemperatureEvaluation[] | null) ?? null,
+        error: error ? { message: error.message } : null,
+      };
+    });
+
+    if (paginated.error) {
+      console.error('fetchTemperatureEvaluations error:', paginated.error);
+      return { data: [], error: paginated.error };
     }
 
     return {
-      data: ((data || []) as TemperatureEvaluation[]).map((l) => migrateOutfitLog(l)),
+      data: paginated.data.map((l) => migrateOutfitLog(l)),
     };
   } catch (err: unknown) {
     console.error('fetchTemperatureEvaluations exception:', err);
@@ -899,28 +1081,35 @@ export async function updateTemperatureEvaluation(
   id: string,
   updates: Partial<TemperatureEvaluation>
 ): Promise<{ success: boolean; data?: TemperatureEvaluation } & StorageMutationMeta> {
-  if (!supabase) {
+  const client = supabase;
+  if (!client) {
     return { success: false, error: 'Supabase 클라이언트가 설정되지 않았습니다.', targetId: id };
   }
+
+  let evalUpdated = false;
+  let updatedEval: TemperatureEvaluation | undefined;
 
   try {
     const evalPayload =
       updates.score !== undefined ? { ...updates, rating: updates.score } : updates;
-    const { data, error } = await supabase
+    const { data: evalRows, error } = await client
       .from('temperature_evaluations')
       .update(evalPayload)
       .eq('id', id)
-      .select()
-      .single();
+      .select();
 
-    if (error) {
+    if (error || !evalRows || evalRows.length === 0) {
       return {
         success: false,
-        error: error.message,
+        error: error?.message || '수정할 평가 기록을 찾을 수 없거나 수정 권한이 없습니다.',
         failedTables: ['temperature_evaluations'],
         targetId: id,
+        partialSuccess: false,
       };
     }
+
+    updatedEval = evalRows[0] as TemperatureEvaluation;
+    evalUpdated = true;
 
     // outfit_logs 테이블에도 실시간 동기화 (과거 리콜 즉시 반영, 라이브 스키마 호환 필드만 추출)
     const outfitUpdates: OutfitLogUpdatePayload = {};
@@ -938,21 +1127,48 @@ export async function updateTemperatureEvaluation(
     }
     if (updates.gender !== undefined) outfitUpdates.gender = updates.gender;
 
+    let syncWarning: string | undefined;
+
     if (Object.keys(outfitUpdates).length > 0) {
-      const { error: outfitSyncError } = await supabase
+      const { data: outfitRows, error: outfitSyncError } = await client
         .from('outfit_logs')
         .update(outfitUpdates)
         .eq('id', id)
         .select('id');
+
       if (outfitSyncError) {
         return {
           success: false,
-          data: data as TemperatureEvaluation,
+          data: updatedEval,
           error: `평가 수정 후 과거 기록(outfit_logs) 동기화 실패: ${outfitSyncError.message}`,
           failedTables: ['outfit_logs'],
           targetId: id,
           partialSuccess: true,
         };
+      }
+
+      if (!outfitRows || outfitRows.length === 0) {
+        const { data: existingOutfitRow, error: outfitCheckError } = await client
+          .from('outfit_logs')
+          .select('id')
+          .eq('id', id)
+          .maybeSingle();
+
+        if (outfitCheckError || existingOutfitRow) {
+          return {
+            success: false,
+            data: updatedEval,
+            error: outfitCheckError
+              ? `평가 수정 후 과거 기록(outfit_logs) 동기화 상태 확인 실패: ${outfitCheckError.message}`
+              : '평가 기록은 수정되었으나 과거 기록(outfit_logs)이 갱신되지 않았습니다(권한 또는 정책을 확인해 주세요).',
+            failedTables: ['outfit_logs'],
+            targetId: id,
+            partialSuccess: true,
+          };
+        }
+
+        syncWarning =
+          '평가 기록은 수정되었으나 연결된 과거 기록(outfit_logs) 행이 존재하지 않아 평가 테이블만 반영되었습니다.';
       }
     }
 
@@ -966,8 +1182,8 @@ export async function updateTemperatureEvaluation(
             l.id === id
               ? {
                   ...l,
-                  ...updates,
-                  memo: updates.memo !== undefined ? updates.memo : l.memo,
+                  ...outfitUpdates,
+                  memo: outfitUpdates.memo !== undefined ? outfitUpdates.memo : l.memo,
                 }
               : l
           );
@@ -979,12 +1195,20 @@ export async function updateTemperatureEvaluation(
       window.dispatchEvent(new Event('weather_outfit_logs_changed'));
     }
 
-    return { success: true, data: data as TemperatureEvaluation, targetId: id };
+    return {
+      success: true,
+      data: updatedEval,
+      targetId: id,
+      ...(syncWarning ? { syncWarning } : {}),
+    };
   } catch (err: unknown) {
     return {
       success: false,
+      ...(updatedEval ? { data: updatedEval } : {}),
       error: getErrorMessage(err, '수정 중 오류가 발생했습니다.'),
+      failedTables: evalUpdated ? ['outfit_logs'] : ['temperature_evaluations'],
       targetId: id,
+      partialSuccess: evalUpdated,
     };
   }
 }
@@ -994,8 +1218,13 @@ export async function updateTemperatureEvaluation(
  */
 export async function updateOutfitLog(
   id: string,
-  updates: Partial<OutfitLog>
+  updates: Partial<OutfitLog>,
+  options?: { primaryTable?: SyncTargetTable }
 ): Promise<{ success: boolean; data?: OutfitLog } & StorageMutationMeta> {
+  const primaryTable: SyncTargetTable = options?.primaryTable ?? 'outfit_logs';
+  const secondaryTable: SyncTargetTable =
+    primaryTable === 'outfit_logs' ? 'temperature_evaluations' : 'outfit_logs';
+
   const outfitUpdates: OutfitLogUpdatePayload = {};
   if (updates.target_temp !== undefined) outfitUpdates.target_temp = updates.target_temp;
   if (updates.apparent_temp !== undefined) outfitUpdates.apparent_temp = updates.apparent_temp;
@@ -1011,78 +1240,90 @@ export async function updateOutfitLog(
   }
   if (updates.gender !== undefined) outfitUpdates.gender = updates.gender;
 
-  // 1. 원격 Supabase DB 수정 (두 테이블 모두 .select('id')로 반영 건수 및 에러 검증)
-  if (supabase && isUuid(id)) {
-    if (Object.keys(outfitUpdates).length > 0) {
-      try {
-        const { data: outfitRows, error: outfitError } = await supabase
-          .from('outfit_logs')
-          .update(outfitUpdates)
-          .eq('id', id)
-          .select('id');
+  const evalUpdates =
+    outfitUpdates.score !== undefined
+      ? { ...outfitUpdates, rating: outfitUpdates.score }
+      : outfitUpdates;
 
-        const evalUpdates =
-          outfitUpdates.score !== undefined
-            ? { ...outfitUpdates, rating: outfitUpdates.score }
-            : outfitUpdates;
+  let syncWarning: string | undefined;
 
-        const { data: evalRows, error: evalError } = await supabase
-          .from('temperature_evaluations')
-          .update(evalUpdates)
-          .eq('id', id)
-          .select('id');
+  // 1. 원격 Supabase DB 수정 (원본 테이블 우선 갱신 + 반대편 0행 정합성 검증)
+  const client = supabase;
+  if (client && isUuid(id) && Object.keys(outfitUpdates).length > 0) {
+    let primaryUpdated = false;
+    try {
+      const primaryPayload = primaryTable === 'outfit_logs' ? outfitUpdates : evalUpdates;
+      const { data: primaryRows, error: primaryError } = await client
+        .from(primaryTable)
+        .update(primaryPayload)
+        .eq('id', id)
+        .select('id');
 
-        if (outfitError || evalError) {
-          const failedTables: string[] = [];
-          const errors: string[] = [];
-          if (outfitError) {
-            failedTables.push('outfit_logs');
-            errors.push(outfitError.message);
-          }
-          if (evalError) {
-            failedTables.push('temperature_evaluations');
-            errors.push(evalError.message);
-          }
-
-          const outfitUpdatedCount = outfitRows?.length ?? 0;
-          const evalUpdatedCount = evalRows?.length ?? 0;
-          const partialSuccess =
-            (outfitError !== null && !evalError && evalUpdatedCount > 0) ||
-            (!outfitError && evalError !== null && outfitUpdatedCount > 0);
-
-          return {
-            success: false,
-            error: errors.join(' / ') || '데이터베이스 수정에 실패했습니다.',
-            failedTables,
-            targetId: id,
-            partialSuccess,
-          };
-        }
-
-        const outfitUpdatedCount = outfitRows?.length ?? 0;
-        const evalUpdatedCount = evalRows?.length ?? 0;
-        if (outfitUpdatedCount === 0 && evalUpdatedCount === 0) {
-          return {
-            success: false,
-            error: '수정할 대상 기록을 찾을 수 없거나 수정 권한이 없습니다.',
-            failedTables: ['outfit_logs', 'temperature_evaluations'],
-            targetId: id,
-            partialSuccess: false,
-          };
-        }
-      } catch (err: unknown) {
+      if (primaryError || !primaryRows || primaryRows.length === 0) {
         return {
           success: false,
-          error: getErrorMessage(err, '수정 요청 중 네트워크 오류가 발생했습니다.'),
-          failedTables: ['outfit_logs', 'temperature_evaluations'],
+          error:
+            primaryError?.message ||
+            '수정할 대상 기록을 찾을 수 없거나 수정 권한이 없습니다.',
+          failedTables: [primaryTable],
           targetId: id,
+          partialSuccess: false,
         };
       }
+
+      primaryUpdated = true;
+
+      const secondaryPayload = secondaryTable === 'outfit_logs' ? outfitUpdates : evalUpdates;
+      const { data: secondaryRows, error: secondaryError } = await client
+        .from(secondaryTable)
+        .update(secondaryPayload)
+        .eq('id', id)
+        .select('id');
+
+      if (secondaryError) {
+        return {
+          success: false,
+          error: `원본 테이블(${primaryTable}) 수정 후 ${secondaryTable} 동기화 실패: ${secondaryError.message}`,
+          failedTables: [secondaryTable],
+          targetId: id,
+          partialSuccess: true,
+        };
+      }
+
+      if (!secondaryRows || secondaryRows.length === 0) {
+        const { data: existingSecondaryRow, error: secondaryCheckError } = await client
+          .from(secondaryTable)
+          .select('id')
+          .eq('id', id)
+          .maybeSingle();
+
+        if (secondaryCheckError || existingSecondaryRow) {
+          return {
+            success: false,
+            error: secondaryCheckError
+              ? `${secondaryTable} 동기화 상태 확인 실패: ${secondaryCheckError.message}`
+              : `원본 테이블(${primaryTable})은 수정되었으나 ${secondaryTable} 기록이 갱신되지 않았습니다(권한 또는 정책을 확인해 주세요).`,
+            failedTables: [secondaryTable],
+            targetId: id,
+            partialSuccess: true,
+          };
+        }
+
+        syncWarning = `원본 기록은 수정되었으나 연동 테이블(${secondaryTable})에 해당 기록이 없어 원본 테이블만 반영되었습니다.`;
+      }
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: getErrorMessage(err, '수정 요청 중 네트워크 오류가 발생했습니다.'),
+        failedTables: primaryUpdated ? [secondaryTable] : [primaryTable],
+        targetId: id,
+        partialSuccess: primaryUpdated,
+      };
     }
   }
 
   // 2. LocalStorage 실시간 동기화 (로컬 전용 ID 실패 시 에러 반환)
-  const isLocalOnlyTarget = !supabase || !isUuid(id);
+  const isLocalOnlyTarget = !client || !isUuid(id);
   if (typeof window !== 'undefined') {
     try {
       const raw = localStorage.getItem(LOCAL_LOGS_KEY);
@@ -1102,8 +1343,8 @@ export async function updateOutfitLog(
           l.id === id
             ? {
                 ...l,
-                ...updates,
-                memo: updates.memo !== undefined ? updates.memo : l.memo,
+                ...outfitUpdates,
+                memo: outfitUpdates.memo !== undefined ? outfitUpdates.memo : l.memo,
               }
             : l
         );
@@ -1128,7 +1369,11 @@ export async function updateOutfitLog(
     };
   }
 
-  return { success: true, targetId: id };
+  return {
+    success: true,
+    targetId: id,
+    ...(syncWarning ? { syncWarning } : {}),
+  };
 }
 
 /**
@@ -1142,36 +1387,42 @@ export async function deleteTemperatureEvaluation(
     return { success: false, error: '삭제할 대상 ID가 없습니다.' };
   }
 
+  const client = supabase;
+  const isRemoteTarget = Boolean(client && isUuid(targetId));
   let evalDeletedCount = 0;
   let outfitDeletedCount = 0;
+  let evalAttemptedError = false;
+  let outfitAttemptedError = false;
 
-  if (supabase && isUuid(targetId)) {
-    const failedTables: string[] = [];
+  if (isRemoteTarget && client) {
+    const failedTables: SyncTargetTable[] = [];
     const errors: string[] = [];
 
     try {
       // 1. temperature_evaluations 테이블에서 ID 일치 항목 삭제 (trg_temp_eval_delete가 outfit_logs를 연쇄 삭제할 수 있음)
-      const { data: evalDeletedRows, error: evalError } = await supabase
+      const { data: evalDeletedRows, error: evalError } = await client
         .from('temperature_evaluations')
         .delete()
         .eq('id', targetId)
         .select('id');
 
       if (evalError) {
+        evalAttemptedError = true;
         failedTables.push('temperature_evaluations');
         errors.push(evalError.message);
       } else {
         evalDeletedCount = evalDeletedRows?.length ?? 0;
       }
 
-      // 2. outfit_logs 테이블에서도 ID 일치 항목 삭제 (트리거로 이미 삭제된 경우 0건 + !error는 정상)
-      const { data: outfitDeletedRows, error: outfitError } = await supabase
+      // 2. outfit_logs 테이블에서도 ID 일치 항목 삭제 (트리거로 이미 삭제된 경우 0건 + 부재 확인 시 정상)
+      const { data: outfitDeletedRows, error: outfitError } = await client
         .from('outfit_logs')
         .delete()
         .eq('id', targetId)
         .select('id');
 
       if (outfitError) {
+        outfitAttemptedError = true;
         failedTables.push('outfit_logs');
         errors.push(outfitError.message);
       } else {
@@ -1184,21 +1435,80 @@ export async function deleteTemperatureEvaluation(
           error: errors.join(' / ') || '데이터 삭제 중 오류가 발생했습니다.',
           failedTables,
           targetId,
-          partialSuccess:
-            (evalDeletedCount > 0 || outfitDeletedCount > 0) && failedTables.length === 1,
+          partialSuccess: evalDeletedCount > 0 || outfitDeletedCount > 0,
         };
       }
+
+      if (evalDeletedCount === 0 && outfitDeletedCount === 0) {
+        return {
+          success: false,
+          error: '원격 데이터베이스에서 삭제할 기록을 찾을 수 없거나 삭제 권한이 없습니다.',
+          failedTables: ['temperature_evaluations', 'outfit_logs'],
+          targetId,
+          partialSuccess: false,
+        };
+      }
+
+      if ((evalDeletedCount === 0) !== (outfitDeletedCount === 0)) {
+        const zeroTable: SyncTargetTable =
+          evalDeletedCount === 0 ? 'temperature_evaluations' : 'outfit_logs';
+        const { data: remainingRow, error: checkError } = await client
+          .from(zeroTable)
+          .select('id')
+          .eq('id', targetId)
+          .maybeSingle();
+
+        if (checkError || remainingRow) {
+          return {
+            success: false,
+            partialSuccess: true,
+            failedTables: [zeroTable],
+            targetId,
+            error: checkError
+              ? `부분 삭제 후 ${zeroTable} 잔존 여부 확인 실패: ${checkError.message}`
+              : `일부 테이블에서만 삭제되었고 ${zeroTable}에 기록이 남아 있습니다(삭제 권한 또는 정책을 확인해 주세요).`,
+          };
+        }
+      }
     } catch (err: unknown) {
+      const remainingTables: SyncTargetTable[] = [];
+      if (evalDeletedCount === 0 && !evalAttemptedError) {
+        remainingTables.push('temperature_evaluations');
+      }
+      if (outfitDeletedCount === 0 && !outfitAttemptedError) {
+        remainingTables.push('outfit_logs');
+      }
       return {
         success: false,
         error: getErrorMessage(err, '데이터 삭제 중 오류가 발생했습니다.'),
-        failedTables: ['temperature_evaluations', 'outfit_logs'],
+        failedTables:
+          remainingTables.length > 0
+            ? remainingTables
+            : ['temperature_evaluations', 'outfit_logs'],
         targetId,
+        partialSuccess: evalDeletedCount > 0 || outfitDeletedCount > 0,
       };
     }
+
+    // 원격 삭제 완료 검증 후 로컬 스토리지 캐시(weather_outfit_logs_v3) 정리
+    const localSavedOk = removeLocalLog(targetId);
+    if (typeof window !== 'undefined' && !localSavedOk) {
+      return {
+        success: false,
+        error: '원격 기록은 삭제되었으나 브라우저 저장소 캐시 정리에 실패했습니다.',
+        targetId,
+        partialSuccess: true,
+      };
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('weather_outfit_logs_changed'));
+    }
+
+    return { success: true, targetId };
   }
 
-  // 3. 로컬 스토리지 캐시(weather_outfit_logs_v3)에서도 ID 정확 일치 항목만 제거
+  // 비원격(로컬 전용 ID 또는 !supabase) 삭제 경로
   const hadLocal = hasLocalLogById(targetId);
   const localSavedOk = removeLocalLog(targetId);
   const deletedLocally = hadLocal && localSavedOk;
@@ -1208,19 +1518,10 @@ export async function deleteTemperatureEvaluation(
       success: false,
       error: '브라우저 저장소에서 기록 삭제 저장에 실패했습니다.',
       targetId,
-      partialSuccess: evalDeletedCount > 0 || outfitDeletedCount > 0,
     };
   }
 
-  if (supabase && isUuid(targetId)) {
-    if (evalDeletedCount === 0 && outfitDeletedCount === 0 && !deletedLocally) {
-      return {
-        success: false,
-        error: '삭제할 대상 기록을 찾을 수 없거나 삭제 권한이 없습니다.',
-        targetId,
-      };
-    }
-  } else if (!deletedLocally) {
+  if (!deletedLocally) {
     return {
       success: false,
       error: '브라우저 저장소에서 삭제할 기록을 찾을 수 없습니다.',
@@ -1228,7 +1529,7 @@ export async function deleteTemperatureEvaluation(
     };
   }
 
-  // 4. 전역 실시간 갱신 이벤트 전파 (메인 화면 HistoryRecall 즉시 동기화)
+  // 전역 실시간 갱신 이벤트 전파 (메인 화면 HistoryRecall 즉시 동기화)
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('weather_outfit_logs_changed'));
   }

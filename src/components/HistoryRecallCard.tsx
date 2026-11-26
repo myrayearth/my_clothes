@@ -10,7 +10,7 @@ import {
   getDiscontinuedItemsInLog,
   parseOuterItems,
 } from '@/lib/dataMigration';
-import { updateOutfitLog, deleteTemperatureEvaluation } from '@/lib/storage';
+import { deleteTemperatureEvaluation } from '@/lib/storage';
 import { EvaluationEditModal } from '@/components/outfit/EvaluationEditModal';
 import {
   Sparkles,
@@ -27,7 +27,6 @@ import {
   Edit2,
   Trash2,
   AlertTriangle,
-  AlertCircle,
   Loader2,
 } from 'lucide-react';
 
@@ -48,7 +47,6 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [appliedFeedback, setAppliedFeedback] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
   const [editingRecord, setEditingRecord] = useState<OutfitLog | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -62,7 +60,6 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
   }, []);
 
   const showFeedback = (message: string, durationMs = 2500) => {
-    setActionError(null);
     setAppliedFeedback(message);
     if (feedbackTimerRef.current) {
       clearTimeout(feedbackTimerRef.current);
@@ -70,14 +67,6 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
     feedbackTimerRef.current = setTimeout(() => {
       setAppliedFeedback(null);
     }, durationMs);
-  };
-
-  const showError = (message: string) => {
-    setAppliedFeedback(null);
-    setActionError(message);
-    if (feedbackTimerRef.current) {
-      clearTimeout(feedbackTimerRef.current);
-    }
   };
 
   // 1. 대표 리콜 항목 선정 (체감 편차 |score|가 0에 가장 가까운 최적 평가 항목)
@@ -146,10 +135,12 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
     showFeedback(label || '코디가 복장 선택기에 적용되었습니다.', 2500);
   };
 
-  const handleReplaceAndApply = async (
+  const handleReplaceAndApply = (
     log: OutfitLog,
     discontinued: { category: OutfitCategory; oldItem: string; replacement: string }[]
   ) => {
+    if (discontinued.length === 0) return;
+
     let outerList = parseOuterItems(log.selected_outer);
     let newTop = Array.isArray(log.selected_top) ? [...log.selected_top] : [log.selected_top];
     let newBottom = Array.isArray(log.selected_bottom) ? [...log.selected_bottom] : [log.selected_bottom];
@@ -168,39 +159,15 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
     }
 
     const replacedOutfit: OutfitSelection = {
-      outer: outerList,
-      top: newTop,
-      bottom: newBottom,
-      items: newItems,
+      outer: Array.from(new Set(outerList.filter((o) => Boolean(o) && o !== '없음'))),
+      top: Array.from(new Set(newTop.filter(Boolean))),
+      bottom: Array.from(new Set(newBottom.filter(Boolean))),
+      items: Array.from(new Set(newItems.filter((it) => Boolean(it) && it !== '없음'))),
     };
 
     onApplyOutfit(replacedOutfit);
-
-    if (log.id) {
-      try {
-        const res = await updateOutfitLog(log.id, {
-          selected_outer: outerList.join(', ') || '없음',
-          selected_top: newTop,
-          selected_bottom: newBottom,
-          selected_items: newItems,
-        });
-        if (!res.success) {
-          showError(
-            res.error || '단종 항목 대체 저장에 실패했습니다. 잠시 후 다시 시도해 주세요.'
-          );
-          return;
-        }
-        onLogDeleted?.();
-      } catch (err: unknown) {
-        const message =
-          err instanceof Error ? err.message : '단종 항목 대체 저장 중 오류가 발생했습니다.';
-        showError(message);
-        return;
-      }
-    }
-
     showFeedback(
-      `단종된 '${discontinued[0].oldItem}' 대신 '${discontinued[0].replacement}'(으)로 대체 적용 및 저장되었습니다.`,
+      `단종된 '${discontinued[0].oldItem}' 대신 '${discontinued[0].replacement}' 코디가 현재 복장 선택기에 적용되었습니다.`,
       3500
     );
   };
@@ -313,13 +280,25 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
                 단종된 <strong>'{bestDiscontinued[0].oldItem}'</strong> 대신 비슷한 <strong>'{bestDiscontinued[0].replacement}'</strong>(으)로 대체하시겠습니까?
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => handleReplaceAndApply(bestRecall.log, bestDiscontinued)}
-              className="px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white shadow-xs active:scale-95 transition-all cursor-pointer"
-            >
-              대체 적용
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleReplaceAndApply(bestRecall.log, bestDiscontinued)}
+                className="px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white shadow-xs active:scale-95 transition-all cursor-pointer"
+              >
+                대체 적용
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setEditingRecord(bestRecall.log)}
+                  className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                  title="관리자 전용: DB 기록 영구 수정"
+                >
+                  기록 수정
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -327,13 +306,6 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
           <div className="mt-2.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5 animate-in fade-in slide-in-from-top-1 duration-200">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
             <span>{appliedFeedback}</span>
-          </div>
-        )}
-
-        {actionError && (
-          <div className="mt-2.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5 animate-in fade-in slide-in-from-top-1 duration-200">
-            <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-            <span>{actionError}</span>
           </div>
         )}
       </div>
@@ -378,12 +350,6 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
 
             {/* 모달 본문 (스크롤 리스트) */}
             <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 max-h-[calc(88vh-130px)] divide-y divide-slate-100">
-              {actionError && (
-                <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl flex items-center gap-1.5">
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>{actionError}</span>
-                </div>
-              )}
               {recalls.map((item, idx) => {
                 const { log, category, categoryTitle, categoryBadge, guidanceMessage } = item;
                 const formattedDate = new Date(log.created_at).toLocaleDateString('ko-KR', {
@@ -518,13 +484,25 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
                               단종된 <strong>'{itemDiscontinued[0].oldItem}'</strong> 대신 비슷한 <strong>'{itemDiscontinued[0].replacement}'</strong>(으)로 대체하시겠습니까?
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleReplaceAndApply(log, itemDiscontinued)}
-                            className="px-2 py-0.5 text-[11px] font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white shadow-xs active:scale-95 transition-all"
-                          >
-                            대체 적용
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleReplaceAndApply(log, itemDiscontinued)}
+                              className="px-2 py-0.5 text-[11px] font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white shadow-xs active:scale-95 transition-all"
+                            >
+                              대체 적용
+                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingRecord(log)}
+                                className="px-2 py-0.5 text-[11px] font-semibold rounded-lg bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                                title="관리자 전용: DB 기록 영구 수정"
+                              >
+                                기록 수정
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })()}
@@ -597,10 +575,15 @@ export const HistoryRecallCard: React.FC<HistoryRecallCardProps> = ({
           isOpen={true}
           onClose={() => setEditingRecord(null)}
           record={editingRecord}
+          sourceTable="outfit_logs"
           isAdmin={isAdmin}
-          onSuccess={() => {
-            setAppliedFeedback('착용 평가 기록이 성공적으로 수정되었습니다.');
-            setTimeout(() => setAppliedFeedback(null), 3000);
+          onSuccess={(syncWarning) => {
+            showFeedback(
+              syncWarning
+                ? `착용 평가 기록이 수정되었습니다. (${syncWarning})`
+                : '착용 평가 기록이 성공적으로 수정되었습니다.',
+              syncWarning ? 4500 : 3000
+            );
             onLogDeleted?.();
           }}
         />

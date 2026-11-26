@@ -14,6 +14,7 @@ import {
   supabase,
 } from '@/lib/storage';
 import { getSavedLocation, saveLocation, getCurrentLocation, getPlaceNameFromCoords, DEFAULT_LOCATION } from '@/lib/location';
+import { getEffectiveDateStringForTimeZone } from '@/lib/dateUtils';
 import { syncKakaoUserProfile, signInWithKakao, isUserAdmin, ADMIN_EMAIL } from '@/lib/auth';
 import { findMatchingRecallLogs } from '@/lib/matcher';
 
@@ -128,7 +129,15 @@ export default function HomePage() {
   const logsRequestSeqRef = useRef(0);
   const authSessionSeqRef = useRef(0);
   const weatherRequestSeqRef = useRef(0);
+  const locationRequestSeqRef = useRef(0);
   const loadedCoordsKeyRef = useRef<string | null>(null);
+  const weatherRef = useRef<ProcessedWeatherData | null>(weather);
+  weatherRef.current = weather;
+  const locationRef = useRef<LocationInfo>(location);
+  locationRef.current = location;
+  const isLoadingRef = useRef<boolean>(isLoading);
+  isLoadingRef.current = isLoading;
+  const lastBoundaryRefreshKeyRef = useRef<string | null>(null);
 
   // 로컬 성별 및 커뮤니티 의견 포함 설정 불러오기
   useEffect(() => {
@@ -302,11 +311,13 @@ export default function HomePage() {
         loadedCoordsKeyRef.current !== null && loadedCoordsKeyRef.current !== coordsKey;
 
       if (isLocationChanged) {
+        weatherRef.current = null;
         setWeather(null);
         setSelectedForecastDate(null);
         selectedForecastDateRef.current = null;
       }
 
+      isLoadingRef.current = true;
       setIsLoading(true);
       setError(null);
       try {
@@ -314,6 +325,8 @@ export default function HomePage() {
         if (reqSeq !== weatherRequestSeqRef.current) return;
 
         loadedCoordsKeyRef.current = coordsKey;
+        lastBoundaryRefreshKeyRef.current = null;
+        weatherRef.current = data;
         setWeather(data);
         loadAggregatedData(data, outfitLogsRef.current);
 
@@ -355,6 +368,7 @@ export default function HomePage() {
         console.error('날씨 데이터 로드 실패:', err);
         if (loadedCoordsKeyRef.current !== coordsKey) {
           loadedCoordsKeyRef.current = null;
+          weatherRef.current = null;
           setWeather(null);
           setSelectedForecastDate(null);
           selectedForecastDateRef.current = null;
@@ -368,6 +382,7 @@ export default function HomePage() {
         setError(message);
       } finally {
         if (reqSeq === weatherRequestSeqRef.current) {
+          isLoadingRef.current = false;
           setIsLoading(false);
         }
       }
@@ -540,8 +555,10 @@ export default function HomePage() {
         saved.latitude &&
         saved.longitude
       ) {
+        const locSeq = ++locationRequestSeqRef.current;
         getPlaceNameFromCoords(saved.latitude, saved.longitude)
           .then((place) => {
+            if (locSeq !== locationRequestSeqRef.current) return;
             const upgraded: LocationInfo = {
               ...saved,
               name: place.fullName,
@@ -549,38 +566,100 @@ export default function HomePage() {
               admin1: place.city,
             };
             saveLocation(upgraded);
+            locationRef.current = upgraded;
             setLocation(upgraded);
             loadWeather(upgraded);
           })
           .catch(() => {
+            if (locSeq !== locationRequestSeqRef.current) return;
+            locationRef.current = saved;
             setLocation(saved);
             loadWeather(saved);
           });
       } else {
+        locationRef.current = saved;
         setLocation(saved);
         loadWeather(saved);
       }
     } else {
+      const locSeq = ++locationRequestSeqRef.current;
       getCurrentLocation()
         .then((cur) => {
+          if (locSeq !== locationRequestSeqRef.current) return;
           saveLocation(cur);
+          locationRef.current = cur;
           setLocation(cur);
           loadWeather(cur);
         })
         .catch((err: unknown) => {
+          if (locSeq !== locationRequestSeqRef.current) return;
           const msg = err instanceof Error ? err.message : '알 수 없는 오류';
           console.log('GPS 자동 감지 생략 (서울 기본 적용):', msg);
+          locationRef.current = DEFAULT_LOCATION;
           setLocation(DEFAULT_LOCATION);
           loadWeather(DEFAULT_LOCATION);
         });
     }
   }, [loadWeather]);
 
-  // 위치 변경 핸들러
+  // 위치 변경 핸들러 (진행 중인 초기 GPS/역지오코딩 콜백 즉시 무효화)
   const handleLocationChange = (newLoc: LocationInfo) => {
+    locationRequestSeqRef.current += 1;
+    locationRef.current = newLoc;
     setLocation(newLoc);
     loadWeather(newLoc);
   };
+
+  // 도시 현지 시각 경계(02:00 롤오버 날짜, 06:00/19:00 주야, 정각 시간대) 전환 시 자동 갱신
+  const checkTimeBoundaryAndRefresh = useCallback(() => {
+    const currentWeather = weatherRef.current;
+    if (!currentWeather || isLoadingRef.current) return;
+
+    const { effectiveDateStr, hour } = getEffectiveDateStringForTimeZone(
+      new Date(),
+      currentWeather.timezone
+    );
+    const nextIsDay = hour >= 6 && hour < 19;
+    const isDateChanged = effectiveDateStr !== currentWeather.effectiveDate;
+    const isDayPhaseChanged = nextIsDay !== currentWeather.currentIsDay;
+    const isHourChanged =
+      currentWeather.fetchedHour !== undefined && hour !== currentWeather.fetchedHour;
+
+    if (!isDateChanged && !isDayPhaseChanged && !isHourChanged) {
+      return;
+    }
+
+    const targetLoc = locationRef.current;
+    const boundaryKey = `${targetLoc.latitude.toFixed(4)},${targetLoc.longitude.toFixed(4)}|${currentWeather.timezone ?? 'local'}|${effectiveDateStr}|${nextIsDay ? 'day' : 'night'}|${hour}`;
+    if (lastBoundaryRefreshKeyRef.current === boundaryKey) {
+      return;
+    }
+
+    lastBoundaryRefreshKeyRef.current = boundaryKey;
+    void loadWeather(targetLoc);
+  }, [loadWeather]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkTimeBoundaryAndRefresh();
+      }
+    };
+
+    const handleFocus = () => {
+      checkTimeBoundaryAndRefresh();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+    const intervalId = window.setInterval(checkTimeBoundaryAndRefresh, 60_000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+      window.clearInterval(intervalId);
+    };
+  }, [checkTimeBoundaryAndRefresh]);
 
   // 모드별 복장 선택 변경 핸들러
   const handleCurrentOutfitChange = (newSelection: OutfitSelection) => {
@@ -693,6 +772,9 @@ export default function HomePage() {
           currentLocation={location}
           onLocationChange={handleLocationChange}
           isLoadingWeather={isLoading}
+          onLocationIntentStart={() => {
+            locationRequestSeqRef.current += 1;
+          }}
         />
 
         <div className="max-w-2xl w-full mx-auto px-4 pt-4 space-y-5">

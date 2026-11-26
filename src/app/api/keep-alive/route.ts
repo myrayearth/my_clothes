@@ -50,6 +50,21 @@ export async function GET(request: NextRequest): Promise<NextResponse<KeepAliveR
   const timestamp = new Date().toISOString();
   const cronSecret = process.env.CRON_SECRET?.trim();
 
+  if (process.env.NODE_ENV === 'production' && !cronSecret) {
+    console.error('[keep-alive] CRON_SECRET is not configured in production');
+    return NextResponse.json<KeepAliveResponse>(
+      {
+        ok: false,
+        error: 'Keep-alive endpoint is not properly configured',
+        timestamp,
+      },
+      {
+        status: 500,
+        headers: NO_STORE_HEADERS,
+      }
+    );
+  }
+
   if (cronSecret && !isAuthorized(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json<KeepAliveResponse>(
       {
@@ -65,10 +80,11 @@ export async function GET(request: NextRequest): Promise<NextResponse<KeepAliveR
   }
 
   if (!supabase) {
+    console.error('[keep-alive] Supabase client is not configured');
     return NextResponse.json<KeepAliveResponse>(
       {
         ok: false,
-        error: 'Supabase client is not configured',
+        error: 'Service configuration error',
         timestamp,
       },
       {
@@ -89,7 +105,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<KeepAliveR
       return NextResponse.json<KeepAliveResponse>(
         {
           ok: false,
-          error: error.message,
+          error: 'Database keep-alive check failed',
           timestamp: new Date().toISOString(),
         },
         {
@@ -117,7 +133,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<KeepAliveR
     return NextResponse.json<KeepAliveResponse>(
       {
         ok: false,
-        error: message,
+        error: 'Internal server error',
         timestamp: new Date().toISOString(),
       },
       {

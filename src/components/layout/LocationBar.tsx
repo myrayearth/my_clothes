@@ -9,12 +9,14 @@ interface LocationBarProps {
   currentLocation: LocationInfo;
   onLocationChange: (loc: LocationInfo) => void;
   isLoadingWeather?: boolean;
+  onLocationIntentStart?: () => void;
 }
 
 export const LocationBar: React.FC<LocationBarProps> = ({
   currentLocation,
   onLocationChange,
   isLoadingWeather = false,
+  onLocationIntentStart,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<LocationInfo[]>([]);
@@ -27,9 +29,12 @@ export const LocationBar: React.FC<LocationBarProps> = ({
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
+  const locateSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
 
   // 바깥 클릭 시 자동완성 닫기 및 언마운트 시 타이머 정리
   useEffect(() => {
+    isMountedRef.current = true;
     function handleClickOutside(event: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsDropdownOpen(false);
@@ -37,6 +42,8 @@ export const LocationBar: React.FC<LocationBarProps> = ({
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => {
+      isMountedRef.current = false;
+      locateSeqRef.current += 1;
       document.removeEventListener('mousedown', handleClickOutside);
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
@@ -87,6 +94,8 @@ export const LocationBar: React.FC<LocationBarProps> = ({
 
   // 현재 위치 버튼 클릭
   const handleGetCurrentLocation = async () => {
+    onLocationIntentStart?.();
+    const reqSeq = ++locateSeqRef.current;
     setIsLocating(true);
     setErrorMessage(null);
     if (errorTimerRef.current) {
@@ -94,19 +103,33 @@ export const LocationBar: React.FC<LocationBarProps> = ({
     }
     try {
       const loc = await getCurrentLocation();
+      if (reqSeq !== locateSeqRef.current || !isMountedRef.current) return;
       saveLocation(loc);
       onLocationChange(loc);
     } catch (err: unknown) {
+      if (reqSeq !== locateSeqRef.current || !isMountedRef.current) return;
       const msg = err instanceof Error ? err.message : '현재 위치를 불러올 수 없습니다.';
       setErrorMessage(msg);
-      errorTimerRef.current = setTimeout(() => setErrorMessage(null), 4000);
+      errorTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) {
+          setErrorMessage(null);
+        }
+      }, 4000);
     } finally {
-      setIsLocating(false);
+      if (reqSeq === locateSeqRef.current && isMountedRef.current) {
+        setIsLocating(false);
+      }
     }
   };
 
   // 검색 결과 도시 선택
   const handleSelectCity = (city: LocationInfo) => {
+    locateSeqRef.current += 1;
+    setIsLocating(false);
+    setErrorMessage(null);
+    if (errorTimerRef.current) {
+      clearTimeout(errorTimerRef.current);
+    }
     saveLocation(city);
     onLocationChange(city);
     setSearchQuery('');

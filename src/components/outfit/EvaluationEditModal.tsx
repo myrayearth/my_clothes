@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { OutfitLog, TemperatureEvaluation, UserCondition, UserGender } from '@/types/database';
 import { STANDARD_ITEMS } from '@/data/itemScores';
 import { filterItemsByGender } from '@/lib/gender';
@@ -13,7 +13,7 @@ import {
 } from '@/lib/insulation';
 import { getOutfitRuleByTemperature } from '@/lib/outfit';
 import { formatScoreTemp } from '@/lib/matcher';
-import { updateOutfitLog } from '@/lib/storage';
+import { updateOutfitLog, updateTemperatureEvaluation } from '@/lib/storage';
 import { isDiscontinuedItem, parseOuterItems } from '@/lib/dataMigration';
 import { X, Shirt, Sparkles, AlertCircle, Save, Loader2 } from 'lucide-react';
 
@@ -21,9 +21,10 @@ interface EvaluationEditModalProps {
   isOpen: boolean;
   onClose: () => void;
   record: OutfitLog | TemperatureEvaluation | null;
-  onSuccess?: () => void;
+  onSuccess?: (syncWarning?: string) => void;
   gender?: UserGender;
   isAdmin?: boolean;
+  sourceTable?: 'outfit_logs' | 'temperature_evaluations';
 }
 
 export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
@@ -33,6 +34,7 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
   onSuccess,
   gender = 'male',
   isAdmin = true,
+  sourceTable = 'outfit_logs',
 }) => {
   if (!isOpen || !record) return null;
 
@@ -74,6 +76,7 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
       record={record}
       onSuccess={onSuccess}
       gender={gender}
+      sourceTable={sourceTable}
     />
   );
 };
@@ -81,8 +84,9 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
 interface EvaluationEditModalContentProps {
   onClose: () => void;
   record: OutfitLog | TemperatureEvaluation;
-  onSuccess?: () => void;
+  onSuccess?: (syncWarning?: string) => void;
   gender: UserGender;
+  sourceTable: 'outfit_logs' | 'temperature_evaluations';
 }
 
 function normalizeStringList(value: string[] | string | null | undefined): string[] {
@@ -100,6 +104,7 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
   record,
   onSuccess,
   gender,
+  sourceTable,
 }) => {
   const initialOuter = parseOuterItems(record.selected_outer);
   const initialTop = normalizeStringList(record.selected_top);
@@ -117,6 +122,14 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
   const [memo, setMemo] = useState<string>(record.memo || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // record 변경 시 내부 폼 상태 재동기화
   useEffect(() => {
@@ -247,9 +260,14 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
     }
   };
 
+  const handleRequestClose = () => {
+    if (isSubmitting) return;
+    onClose();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!record.id) return;
+    if (isSubmitting || !record.id) return;
 
     if (top.length === 0) {
       setErrorMessage('상의는 최소 1개 이상 선택해야 합니다.');
@@ -275,22 +293,36 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
     };
 
     try {
-      const res = await updateOutfitLog(record.id, updates);
+      const res =
+        sourceTable === 'temperature_evaluations'
+          ? await updateTemperatureEvaluation(record.id, updates)
+          : await updateOutfitLog(record.id, updates, { primaryTable: 'outfit_logs' });
+
+      if (!isMountedRef.current) return;
+
       if (res.success) {
-        onSuccess?.();
+        onSuccess?.(res.syncWarning);
         onClose();
       } else {
+        const partialPrefix = res.partialSuccess
+          ? '[부분 반영 주의] 일부 테이블에만 변경 사항이 반영되었습니다. '
+          : '';
         const tableInfo =
           res.failedTables && res.failedTables.length > 0
             ? ` (실패 대상: ${res.failedTables.join(', ')})`
             : '';
-        setErrorMessage(`${res.error || '수정 저장에 실패했습니다.'}${tableInfo}`);
+        setErrorMessage(
+          `${partialPrefix}${res.error || '수정 저장에 실패했습니다.'}${tableInfo}`
+        );
       }
     } catch (err: unknown) {
+      if (!isMountedRef.current) return;
       const message = err instanceof Error ? err.message : '저장 중 오류가 발생했습니다.';
       setErrorMessage(message);
     } finally {
-      setIsSubmitting(false);
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -299,7 +331,7 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
       role="dialog"
       aria-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
-      onClick={onClose}
+      onClick={handleRequestClose}
     >
       <div
         className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200 text-slate-800"
@@ -322,8 +354,9 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-xl transition-all"
+            onClick={handleRequestClose}
+            disabled={isSubmitting}
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-xl transition-all disabled:opacity-40 disabled:cursor-not-allowed"
             title="닫기"
           >
             <X className="w-4 h-4" />
@@ -734,9 +767,9 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleRequestClose}
               disabled={isSubmitting}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition-all"
+              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition-all disabled:opacity-50"
             >
               취소
             </button>

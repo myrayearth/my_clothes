@@ -224,5 +224,6 @@ export function processWeatherData(raw: ForecastApiResponse): ProcessedWeatherDa
     effectiveDate: todayStr,
     effectiveDayNumber: Number.isNaN(parsedEffectiveDay) ? undefined : parsedEffectiveDay,
     currentIsDay: currentHour >= 6 && currentHour < 19,
+    fetchedHour: currentHour,
   };
 }

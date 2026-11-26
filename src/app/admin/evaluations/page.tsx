@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { AdminGuard } from '@/components/auth/AdminGuard';
 import {
@@ -282,7 +282,15 @@ function EvaluationsDashboardContent() {
         setDeleteError(null);
         await loadData();
       } else {
-        setDeleteError(res.error || '삭제에 실패했습니다.');
+        const partialPrefix = res.partialSuccess ? '[부분 삭제됨] ' : '';
+        const tableInfo =
+          res.failedTables && res.failedTables.length > 0
+            ? ` (실패 대상: ${res.failedTables.join(', ')})`
+            : '';
+        setDeleteError(`${partialPrefix}${res.error || '삭제에 실패했습니다.'}${tableInfo}`);
+        if (res.partialSuccess) {
+          await loadData();
+        }
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : '오류가 발생했습니다.';
@@ -788,8 +796,13 @@ function EvaluationsDashboardContent() {
           isOpen={true}
           onClose={() => setEditingItem(null)}
           record={editingItem}
-          onSuccess={async () => {
-            setActionSuccessMsg('평가 데이터가 성공적으로 수정되었습니다.');
+          sourceTable="temperature_evaluations"
+          onSuccess={async (syncWarning) => {
+            setActionSuccessMsg(
+              syncWarning
+                ? `평가 데이터가 수정되었습니다. (${syncWarning})`
+                : '평가 데이터가 성공적으로 수정되었습니다.'
+            );
             setEditingItem(null);
             await loadData();
           }}
@@ -888,7 +901,25 @@ function ManualAddModal({
   const [partialRecord, setPartialRecord] = useState<TemperatureEvaluation | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  const modalSessionRef = useRef(0);
+  const activeSubmitSeqRef = useRef(0);
+  const isOpenRef = useRef(isOpen);
+  const isMountedRef = useRef(true);
+
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      modalSessionRef.current += 1;
+      activeSubmitSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+    modalSessionRef.current += 1;
+    activeSubmitSeqRef.current += 1;
+    setIsSubmitting(false);
     if (!isOpen) {
       setPartialRecord(null);
       setSubmitError(null);
@@ -898,6 +929,9 @@ function ManualAddModal({
   if (!isOpen) return null;
 
   const handleModalClose = () => {
+    if (isSubmitting) return;
+    modalSessionRef.current += 1;
+    activeSubmitSeqRef.current += 1;
     if (partialRecord) {
       onPartialCreated?.();
     }
@@ -908,12 +942,28 @@ function ManualAddModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
+    const sessionAtStart = modalSessionRef.current;
+    const submitSeq = ++activeSubmitSeqRef.current;
+    const isStillCurrent = () =>
+      isMountedRef.current &&
+      isOpenRef.current &&
+      modalSessionRef.current === sessionAtStart &&
+      activeSubmitSeqRef.current === submitSeq;
+
     setIsSubmitting(true);
     setSubmitError(null);
 
     try {
       if (partialRecord) {
         const retryRes = await syncOutfitLogFromEvaluation(partialRecord);
+        if (!isStillCurrent()) {
+          if (retryRes.success && isMountedRef.current) {
+            onPartialCreated?.();
+          }
+          return;
+        }
         if (retryRes.success) {
           setPartialRecord(null);
           setSubmitError(null);
@@ -967,6 +1017,13 @@ function ManualAddModal({
         total_insulation_score: totalInsulationScore,
       });
 
+      if (!isStillCurrent()) {
+        if ((res.success || (res.partialSuccess && Boolean(res.data))) && isMountedRef.current) {
+          onPartialCreated?.();
+        }
+        return;
+      }
+
       if (res.success) {
         setPartialRecord(null);
         setSubmitError(null);
@@ -981,10 +1038,13 @@ function ManualAddModal({
         setSubmitError(res.error || '등록에 실패했습니다.');
       }
     } catch (e: unknown) {
+      if (!isStillCurrent()) return;
       const message = e instanceof Error ? e.message : '오류 발생';
       setSubmitError(message);
     } finally {
-      setIsSubmitting(false);
+      if (isStillCurrent()) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -998,7 +1058,8 @@ function ManualAddModal({
           <button
             type="button"
             onClick={handleModalClose}
-            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+            disabled={isSubmitting}
+            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" />
           </button>
