@@ -15,7 +15,7 @@ import {
 } from '@/lib/storage';
 import { getSavedLocation, saveLocation, getCurrentLocation, getPlaceNameFromCoords, DEFAULT_LOCATION } from '@/lib/location';
 import { getEffectiveDateStringForTimeZone } from '@/lib/dateUtils';
-import { syncKakaoUserProfile, signInWithKakao, isUserAdmin, ADMIN_EMAIL } from '@/lib/auth';
+import { syncKakaoUserProfile, signInWithKakao, checkServerAdminStatus } from '@/lib/auth';
 import { findMatchingRecallLogs } from '@/lib/matcher';
 
 import { LocationBar } from '@/components/layout/LocationBar';
@@ -64,6 +64,7 @@ export default function HomePage() {
   const [activeUser, setActiveUser] = useState<string>('게스트');
   const [authProfile, setAuthProfile] = useState<UserProfile | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
 
   // 과거 복장 로그 데이터베이스 목록
   const [outfitLogs, setOutfitLogs] = useState<OutfitLog[]>([]);
@@ -125,7 +126,8 @@ export default function HomePage() {
   const selectedForecastItemRef = useRef(selectedForecastItem);
   selectedForecastItemRef.current = selectedForecastItem;
 
-  const lastSyncedUserIdRef = useRef<string | null>(null);
+  const syncedUserIdRef = useRef<string | null>(null);
+  const inFlightAuthUserIdRef = useRef<string | null>(null);
   const logsRequestSeqRef = useRef(0);
   const authSessionSeqRef = useRef(0);
   const weatherRequestSeqRef = useRef(0);
@@ -446,14 +448,18 @@ export default function HomePage() {
 
   const resetToGuestSession = useCallback(async () => {
     authSessionSeqRef.current += 1;
-    if (lastSyncedUserIdRef.current === 'guest') return;
-    lastSyncedUserIdRef.current = 'guest';
+    inFlightAuthUserIdRef.current = null;
+    if (syncedUserIdRef.current === 'guest') return;
+    logsRequestSeqRef.current += 1;
+    syncedUserIdRef.current = 'guest';
     isAuthenticatedRef.current = false;
     authProfileRef.current = null;
     activeUserRef.current = '게스트';
     setIsAuthenticated(false);
     setAuthProfile(null);
     setActiveUser('게스트');
+    setIsAdmin(false);
+    setOutfitLogs([]);
     saveActiveUser('게스트');
     await loadLogs('게스트', undefined);
   }, [loadLogs]);
@@ -462,8 +468,11 @@ export default function HomePage() {
   useEffect(() => {
     let isMounted = true;
 
-    if (!supabase) {
-      lastSyncedUserIdRef.current = 'guest';
+    const client = supabase;
+    if (!client) {
+      syncedUserIdRef.current = 'guest';
+      inFlightAuthUserIdRef.current = null;
+      setIsAdmin(false);
       saveActiveUser('게스트');
       void loadLogs('게스트', undefined);
       return;
@@ -473,32 +482,89 @@ export default function HomePage() {
       sessionUser: Parameters<typeof syncKakaoUserProfile>[0],
       forceSync: boolean = false
     ) => {
-      if (!forceSync && lastSyncedUserIdRef.current === sessionUser.id) {
+      if (
+        !forceSync &&
+        (syncedUserIdRef.current === sessionUser.id ||
+          inFlightAuthUserIdRef.current === sessionUser.id)
+      ) {
         return;
       }
+
       const authSeq = ++authSessionSeqRef.current;
-      lastSyncedUserIdRef.current = sessionUser.id;
+      inFlightAuthUserIdRef.current = sessionUser.id;
+
+      // 계정 전환(A -> B) 즉시 이전 사용자의 로그 요청 순번 무효화 및 프로필·로그·관리자 UI 비우기
+      if (
+        syncedUserIdRef.current !== null &&
+        syncedUserIdRef.current !== 'guest' &&
+        syncedUserIdRef.current !== sessionUser.id
+      ) {
+        logsRequestSeqRef.current += 1;
+        syncedUserIdRef.current = null;
+        authProfileRef.current = null;
+        isAuthenticatedRef.current = false;
+        activeUserRef.current = '게스트';
+        setAuthProfile(null);
+        setIsAuthenticated(false);
+        setActiveUser('게스트');
+        setIsAdmin(false);
+        setOutfitLogs([]);
+        saveActiveUser('게스트');
+      }
+
       try {
-        const profile = await syncKakaoUserProfile(sessionUser);
+        const [profile, serverIsAdmin] = await Promise.all([
+          syncKakaoUserProfile(sessionUser),
+          checkServerAdminStatus(),
+        ]);
         if (!isMounted || authSeq !== authSessionSeqRef.current) return;
+
+        // 비동기 동기화 중 로그아웃이나 계정 전환이 발생하지 않았는지 최신 세션 재확인 후 완료 ID·활성 키 기록
+        const { data: latestSessionData, error: latestSessionError } =
+          await client.auth.getSession();
+        if (
+          latestSessionError ||
+          !isMounted ||
+          authSeq !== authSessionSeqRef.current ||
+          latestSessionData.session?.user?.id !== sessionUser.id
+        ) {
+          return;
+        }
+
+        syncedUserIdRef.current = sessionUser.id;
         authProfileRef.current = profile;
         isAuthenticatedRef.current = true;
         activeUserRef.current = profile.name;
         setAuthProfile(profile);
         setIsAuthenticated(true);
         setActiveUser(profile.name);
+        setIsAdmin(serverIsAdmin);
         saveActiveUser({ id: profile.id, name: profile.name });
         await loadLogs(profile.name, profile.id);
-      } catch (e) {
+      } catch (e: unknown) {
         if (authSeq === authSessionSeqRef.current) {
-          lastSyncedUserIdRef.current = null;
+          logsRequestSeqRef.current += 1;
+          syncedUserIdRef.current = null;
+          authProfileRef.current = null;
+          isAuthenticatedRef.current = false;
+          activeUserRef.current = '게스트';
+          setAuthProfile(null);
+          setIsAuthenticated(false);
+          setActiveUser('게스트');
+          setIsAdmin(false);
+          setOutfitLogs([]);
+          saveActiveUser('게스트');
         }
         console.error('카카오 프로필 동기화 에러:', e);
+      } finally {
+        if (authSeq === authSessionSeqRef.current) {
+          inFlightAuthUserIdRef.current = null;
+        }
       }
     };
 
     // 1. 기존 세션 확인
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
+    client.auth.getSession().then(async ({ data: { session } }) => {
       if (!isMounted) return;
       if (session?.user) {
         await syncAuthUser(session.user);
@@ -510,7 +576,7 @@ export default function HomePage() {
     // 2. Auth 상태 변화 리스너 (로그인 완료, 로그아웃 등)
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
+    } = client.auth.onAuthStateChange(async (event, session) => {
       if (!isMounted) return;
       if ((event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'INITIAL_SESSION') && session?.user) {
         await syncAuthUser(session.user, event === 'USER_UPDATED');
@@ -748,12 +814,6 @@ export default function HomePage() {
     outfitSelections,
   ]);
 
-  // 관리자 여부 확인
-  const isAdmin = useMemo(() => {
-    if (!isAuthenticated || !authProfile) return false;
-    return authProfile.role === 'admin' || isUserAdmin(authProfile) || authProfile.email === ADMIN_EMAIL;
-  }, [isAuthenticated, authProfile]);
-
   // 과거 착용 기록 매칭: 현재 체감 기온 기준 매칭 계산
   const matchedRecalls = useMemo(() => {
     return findMatchingRecallLogs(
@@ -833,6 +893,7 @@ export default function HomePage() {
               <KakaoAuthBar
                 currentProfile={authProfile}
                 isAuthenticated={isAuthenticated}
+                isAdmin={isAdmin}
                 onAuthChange={() => {
                   void resetToGuestSession();
                 }}

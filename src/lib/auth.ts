@@ -1,5 +1,6 @@
+import type { User } from '@supabase/supabase-js';
 import { supabase, saveActiveUser, saveLocalProfile } from '@/lib/storage';
-import { UserProfile, UserRole } from '@/types/database';
+import { UserProfile } from '@/types/database';
 
 export const ADMIN_EMAIL = 'ray0412@kakao.com';
 
@@ -11,49 +12,34 @@ export interface AuthSessionState {
     name: string;
     email?: string | null;
     avatarUrl?: string | null;
-    role?: UserRole;
+    role?: UserProfile['role'];
   } | null;
 }
 
 /**
- * 사용자 정보 객체를 기반으로 관리자(Admin) 여부 판별
- * 1) email === 'ray0412@kakao.com'
- * 2) user_metadata->>'email' 또는 kakao_account.email === 'ray0412@kakao.com'
- * 3) profiles.role === 'admin' 또는 app_metadata.role === 'admin'
+ * 서버 Security Definer RPC `is_admin` 기반 관리자 권한 단일 조회 (fail-closed)
  */
-export function isUserAdmin(profileOrUser: any): boolean {
-  if (!profileOrUser) return false;
+export async function checkServerAdminStatus(): Promise<boolean> {
+  const client = supabase;
+  if (!client) return false;
 
-  // 1. role 필드 판별
-  if (profileOrUser.role === 'admin') return true;
-
-  // 2. email 주소 판별 (대소문자 무시)
-  const directEmail = profileOrUser.email;
-  if (directEmail && String(directEmail).trim().toLowerCase() === ADMIN_EMAIL) {
-    return true;
-  }
-
-  // 3. raw_user_meta_data 및 nested metadata 판별
-  const meta = profileOrUser.user_metadata || profileOrUser.raw_user_meta_data;
-  if (meta) {
-    const metaEmail = meta.email || meta.kakao_account?.email;
-    if (metaEmail && String(metaEmail).trim().toLowerCase() === ADMIN_EMAIL) {
-      return true;
+  try {
+    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+    if (sessionErr || !sessionData.session?.user) {
+      return false;
     }
-  }
 
-  // 4. app_metadata 판별
-  const appMeta = profileOrUser.app_metadata || profileOrUser.raw_app_meta_data;
-  if (appMeta?.role === 'admin') {
-    return true;
-  }
+    const { data: rpcResult, error: rpcErr } = await client.rpc('is_admin');
+    if (rpcErr) {
+      console.warn('서버 관리자 권한(is_admin) 확인 실패:', rpcErr.message);
+      return false;
+    }
 
-  // 5. 알려진 카카오 관리자 ID 직접 매칭 (fallback)
-  if (profileOrUser.id === 'cc4a3175-6560-4a1b-9d6a-1390858fe311') {
-    return true;
+    return rpcResult === true;
+  } catch (err: unknown) {
+    console.warn('서버 관리자 권한 확인 예외:', err);
+    return false;
   }
-
-  return false;
 }
 
 /**
@@ -83,28 +69,25 @@ export async function signInWithKakao(): Promise<void> {
 }
 
 /**
- * 카카오 로그아웃 (Supabase 세션 종료 및 활성 사용자 초기화)
+ * 카카오 로그아웃 (Supabase 세션 종료 확인 후에만 활성 사용자 초기화, 실패 시 오류 전파)
  */
 export async function signOutKakao(): Promise<void> {
   if (supabase) {
-    try {
-      await supabase.auth.signOut();
-    } catch (err) {
-      console.error('카카오 로그아웃 에러:', err);
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      console.error('카카오 로그아웃 에러:', error);
+      throw new Error(error.message || '로그아웃에 실패했습니다. 잠시 후 다시 시도해 주세요.');
     }
   }
 
-  // 로컬 활성 사용자 '기본 사용자'로 리셋
-  saveActiveUser('기본 사용자');
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem('weather_outfit_active_user_id');
-  }
+  // 세션 종료가 확인된 경우에만 게스트로 전환 및 ACTIVE_USER_ID_KEY 정리
+  saveActiveUser('게스트');
 }
 
 /**
  * 현재 인증 세션 조회
  */
-export async function getCurrentAuthUser() {
+export async function getCurrentAuthUser(): Promise<User | null> {
   if (!supabase) return null;
   try {
     const { data, error } = await supabase.auth.getSession();
@@ -117,16 +100,17 @@ export async function getCurrentAuthUser() {
 
 /**
  * 서버/DB 연동 기반 관리자 권한 완전 검증
- * 세션 검증 -> RPC is_admin() 확인 -> profiles role 확인
+ * 세션 검증 -> PostgreSQL Security Definer RPC is_admin() 단일 판정
  */
 export async function verifyAdminAccess(): Promise<{
   isAuthenticated: boolean;
   isAdmin: boolean;
-  user: any;
+  user: User | null;
   profile: UserProfile | null;
   error?: string;
 }> {
-  if (!supabase) {
+  const client = supabase;
+  if (!client) {
     return {
       isAuthenticated: false,
       isAdmin: false,
@@ -137,50 +121,52 @@ export async function verifyAdminAccess(): Promise<{
   }
 
   try {
-    const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
     if (sessionErr || !sessionData.session?.user) {
       return {
         isAuthenticated: false,
         isAdmin: false,
         user: null,
         profile: null,
+        ...(sessionErr ? { error: sessionErr.message } : {}),
       };
     }
 
     const authUser = sessionData.session.user;
 
-    // 1. 클라이언트 레벨 1차 판별
-    let adminFlag = isUserAdmin(authUser);
+    const [{ data: profileData }, { data: rpcResult, error: rpcErr }] = await Promise.all([
+      client.from('profiles').select('*').eq('id', authUser.id).maybeSingle(),
+      client.rpc('is_admin'),
+    ]);
 
-    // 2. profiles 테이블 조회
-    const { data: profileData } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', authUser.id)
-      .maybeSingle();
+    let adminFlag = false;
+    let verificationError: string | undefined;
 
-    if (profileData) {
-      if (profileData.role === 'admin' || isUserAdmin(profileData)) {
-        adminFlag = true;
-      }
+    if (rpcErr || typeof rpcResult !== 'boolean') {
+      verificationError = rpcErr?.message || '관리자 권한 검증 응답을 확인할 수 없습니다.';
+      console.warn('RPC is_admin 검증 실패 (fail-closed):', verificationError);
+    } else {
+      adminFlag = rpcResult === true;
     }
 
-    // 3. PostgreSQL Security Definer RPC is_admin() 정밀 검증
-    try {
-      const { data: rpcResult, error: rpcErr } = await supabase.rpc('is_admin');
-      if (!rpcErr && typeof rpcResult === 'boolean') {
-        adminFlag = rpcResult || adminFlag;
-      }
-    } catch (rpcEx) {
-      console.warn('RPC is_admin 호출 생략/경고:', rpcEx);
-    }
+    const meta = (authUser.user_metadata ?? {}) as Record<string, unknown>;
+    const fallbackName =
+      (typeof meta.name === 'string' && meta.name.trim()) ||
+      (typeof meta.nickname === 'string' && meta.nickname.trim()) ||
+      '카카오 사용자';
+    const fallbackAvatar =
+      typeof meta.avatar_url === 'string'
+        ? meta.avatar_url
+        : typeof meta.picture === 'string'
+        ? meta.picture
+        : null;
 
-    const currentProfile: UserProfile = profileData || {
+    const currentProfile: UserProfile = (profileData as UserProfile | null) || {
       id: authUser.id,
-      name: authUser.user_metadata?.name || '카카오 사용자',
-      email: authUser.email || (adminFlag ? ADMIN_EMAIL : null),
+      name: fallbackName,
+      email: authUser.email ?? null,
       role: adminFlag ? 'admin' : 'user',
-      avatar_url: authUser.user_metadata?.avatar_url || null,
+      avatar_url: fallbackAvatar,
       created_at: authUser.created_at || new Date().toISOString(),
     };
 
@@ -189,127 +175,147 @@ export async function verifyAdminAccess(): Promise<{
       isAdmin: adminFlag,
       user: authUser,
       profile: currentProfile,
+      ...(verificationError ? { error: verificationError } : {}),
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('관리자 권한 검증 중 예외 발생:', err);
     return {
       isAuthenticated: false,
       isAdmin: false,
       user: null,
       profile: null,
-      error: err.message,
+      error: err instanceof Error ? err.message : '관리자 권한 검증 중 오류가 발생했습니다.',
     };
   }
 }
 
 /**
  * 카카오 로그인 완료 후 profiles 테이블과 프로필 동기화
+ * - 활성 사용자(localStorage) 쓰기를 수행하지 않아 로그아웃 경합을 원천 차단
+ * - profiles SELECT가 본인/관리자 전용이므로 타인 행 조회 없이 23505(이름 중복)를 안전 재시도로 처리
+ * - profiles.role은 클라이언트에서 쓰지 않고 DB 기본값('user') 및 서버 권한만 사용
  */
-export async function syncKakaoUserProfile(user: any): Promise<UserProfile> {
-  const meta = user.user_metadata || {};
+export async function syncKakaoUserProfile(user: User): Promise<UserProfile> {
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
   const rawName =
-    meta.name ||
-    meta.full_name ||
-    meta.preferred_username ||
-    meta.nickname ||
+    (typeof meta.name === 'string' && meta.name) ||
+    (typeof meta.full_name === 'string' && meta.full_name) ||
+    (typeof meta.preferred_username === 'string' && meta.preferred_username) ||
+    (typeof meta.nickname === 'string' && meta.nickname) ||
     (user.email ? user.email.split('@')[0] : '카카오 사용자');
 
   const cleanName = String(rawName).trim() || '카카오 사용자';
-  const avatarUrl = meta.avatar_url || meta.picture || null;
-  const isTargetAdmin = isUserAdmin(user) || user.id === 'cc4a3175-6560-4a1b-9d6a-1390858fe311';
-  const email = user.email || (isTargetAdmin ? ADMIN_EMAIL : null);
-  const role: UserRole = isTargetAdmin ? 'admin' : 'user';
+  const avatarUrl =
+    typeof meta.avatar_url === 'string'
+      ? meta.avatar_url
+      : typeof meta.picture === 'string'
+      ? meta.picture
+      : null;
+  const verifiedEmail =
+    typeof user.email === 'string' && user.email.trim() ? user.email.trim() : null;
 
-  if (supabase) {
-    try {
-      // 1. user.id 기준으로 기존 profiles 조회
-      const { data: existingById } = await supabase
+  const client = supabase;
+  if (!client) {
+    throw new Error('Supabase 클라이언트가 설정되지 않아 프로필을 동기화할 수 없습니다.');
+  }
+
+  // 1. 본인 user.id 기준으로 기존 profiles 조회
+  const { data: existingById, error: existingByIdError } = await client
+    .from('profiles')
+    .select('*')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (existingByIdError) {
+    throw new Error(`프로필 조회에 실패했습니다: ${existingByIdError.message}`);
+  }
+
+  if (existingById) {
+    const existingProfile = existingById as UserProfile;
+    const targetEmail = verifiedEmail ?? existingProfile.email ?? null;
+
+    // 변경사항 있을 경우에만 프로필 표시 정보 동기화 (role 컬럼 제외)
+    if (existingProfile.avatar_url !== avatarUrl || existingProfile.email !== targetEmail) {
+      const { error: updateErr } = await client
         .from('profiles')
-        .select('*')
-        .eq('id', user.id)
-        .maybeSingle();
-
-      if (existingById) {
-        const targetRole = isTargetAdmin ? 'admin' : (existingById.role || 'user');
-        const targetEmail = email || existingById.email || (isTargetAdmin ? ADMIN_EMAIL : null);
-
-        // 변경사항 있을 경우 동기화
-        if (
-          existingById.avatar_url !== avatarUrl ||
-          existingById.email !== targetEmail ||
-          existingById.role !== targetRole
-        ) {
-          await supabase
-            .from('profiles')
-            .update({
-              avatar_url: avatarUrl,
-              email: targetEmail,
-              role: targetRole,
-            })
-            .eq('id', user.id);
-        }
-        const synced = {
-          ...existingById,
+        .update({
           avatar_url: avatarUrl,
           email: targetEmail,
-          role: targetRole,
-        } as UserProfile;
+        })
+        .eq('id', user.id);
 
-        saveActiveUser({ id: synced.id, name: synced.name });
-        saveLocalProfile(synced);
-        return synced;
+      if (updateErr) {
+        console.warn('Kakao profile update error:', updateErr.message);
       }
+    }
 
-      // 2. 동명 사용자 존재 여부 확인 (이름 unique 제약 고려)
-      const { data: existingByName } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('name', cleanName)
-        .maybeSingle();
+    const synced: UserProfile = {
+      ...existingProfile,
+      avatar_url: avatarUrl,
+      email: targetEmail,
+    };
 
-      let targetName = cleanName;
-      if (existingByName && existingByName.id !== user.id) {
-        targetName = `${cleanName}_${user.id.substring(0, 4)}`;
+    saveLocalProfile(synced);
+    return synced;
+  }
+
+  // 2. 신규 프로필 생성 (role 미전달 -> DB 기본값 'user' 적용, 동명 23505 발생 시 안전 재시도)
+  const attemptInsert = async (candidateName: string) =>
+    client
+      .from('profiles')
+      .insert([
+        {
+          id: user.id,
+          name: candidateName,
+          avatar_url: avatarUrl,
+          email: verifiedEmail,
+        },
+      ])
+      .select()
+      .single();
+
+  let { data: newProfile, error } = await attemptInsert(cleanName);
+
+  if (error?.code === '23505') {
+    const { data: raceProfile, error: raceError } = await client
+      .from('profiles')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (raceError) {
+      throw new Error(`프로필 재조회에 실패했습니다: ${raceError.message}`);
+    }
+
+    if (raceProfile) {
+      const existingRaceProfile = raceProfile as UserProfile;
+      saveLocalProfile(existingRaceProfile);
+      return existingRaceProfile;
+    }
+
+    const retryCandidates = [
+      `${cleanName}_${user.id.substring(0, 4)}`,
+      `${cleanName}_${user.id.substring(0, 8)}`,
+      `${cleanName}_${user.id.substring(0, 12)}`,
+    ];
+
+    for (const candidate of retryCandidates) {
+      ({ data: newProfile, error } = await attemptInsert(candidate));
+      if (!error || error.code !== '23505') {
+        break;
       }
-
-      // 3. 신규 프로필 생성 (INSERT)
-      const { data: newProfile, error } = await supabase
-        .from('profiles')
-        .insert([
-          {
-            id: user.id,
-            name: targetName,
-            avatar_url: avatarUrl,
-            email: email,
-            role: role,
-          },
-        ])
-        .select()
-        .single();
-
-      if (!error && newProfile) {
-        saveActiveUser({ id: newProfile.id, name: newProfile.name });
-        saveLocalProfile(newProfile as UserProfile);
-        return newProfile as UserProfile;
-      }
-
-      if (error) {
-        console.warn('Kakao profile insert error:', error.message);
-      }
-    } catch (e) {
-      console.warn('Kakao profile sync exception:', e);
     }
   }
 
-  const fallback: UserProfile = {
-    id: user.id,
-    name: cleanName,
-    avatar_url: avatarUrl,
-    email: email,
-    role: role,
-    created_at: new Date().toISOString(),
-  };
-  saveActiveUser({ id: fallback.id, name: fallback.name });
-  saveLocalProfile(fallback);
-  return fallback;
+  if (error || !newProfile) {
+    throw new Error(
+      error?.message
+        ? `프로필 생성에 실패했습니다: ${error.message}`
+        : '사용자 프로필 생성에 실패했습니다.'
+    );
+  }
+
+  const created = newProfile as UserProfile;
+  saveLocalProfile(created);
+  return created;
 }

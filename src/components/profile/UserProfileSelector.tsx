@@ -6,7 +6,6 @@ import { createProfile, updateProfile, deleteProfile } from '@/lib/storage';
 import {
   User,
   ChevronDown,
-  Check,
   Loader2,
   UserPlus,
   X,
@@ -14,6 +13,7 @@ import {
   Trash2,
   AlertTriangle,
   Settings,
+  Check,
 } from 'lucide-react';
 
 interface UserProfileSelectorProps {
@@ -22,6 +22,7 @@ interface UserProfileSelectorProps {
   onSelectUser: (name: string, id?: string) => void;
   onProfileCreated: () => void;
   onOpenManageModal?: () => void;
+  isAdmin?: boolean;
 }
 
 export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
@@ -30,6 +31,7 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
   onSelectUser,
   onProfileCreated,
   onOpenManageModal,
+  isAdmin = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
 
@@ -48,6 +50,7 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
   // 사용자 삭제 확인 상태
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -61,15 +64,17 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
         setDeletingId(null);
         setAddError(null);
         setEditError(null);
+        setDeleteError(null);
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // 1. 신규 사용자 생성
+  // 1. 신규 사용자 생성 (관리자 전용)
   const handleCreateNewUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     const trimmed = newUserName.trim();
     if (!trimmed) return;
 
@@ -87,26 +92,29 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
       onProfileCreated();
       onSelectUser(trimmed);
       setIsOpen(false);
-    } catch (err: any) {
-      setAddError(err.message || '사용자 생성에 실패했습니다.');
+    } catch (err: unknown) {
+      setAddError(err instanceof Error ? err.message : '사용자 생성에 실패했습니다.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // 2. 사용자 수정 진입
+  // 2. 사용자 수정 진입 (관리자 전용)
   const handleStartEdit = (e: React.MouseEvent, profile: UserProfile) => {
     e.stopPropagation();
+    if (!isAdmin) return;
     setDeletingId(null);
+    setDeleteError(null);
     setEditingId(profile.id);
     setEditName(profile.name);
     setEditError(null);
   };
 
-  // 2-1. 사용자 이름 저장
+  // 2-1. 사용자 이름 저장 (관리자 전용)
   const handleSaveEdit = async (e: React.FormEvent, profile: UserProfile) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!isAdmin) return;
     const trimmed = editName.trim();
     if (!trimmed) {
       setEditError('이름을 입력해주세요.');
@@ -132,28 +140,31 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
       }
       onProfileCreated();
       setEditingId(null);
-    } catch (err: any) {
-      setEditError(err.message || '수정에 실패했습니다.');
+    } catch (err: unknown) {
+      setEditError(err instanceof Error ? err.message : '수정에 실패했습니다.');
     } finally {
       setIsUpdating(false);
     }
   };
 
-  // 3. 사용자 삭제 진입
+  // 3. 사용자 삭제 진입 (관리자 전용)
   const handleStartDelete = (e: React.MouseEvent, profileId: string) => {
     e.stopPropagation();
+    if (!isAdmin) return;
     setEditingId(null);
+    setDeleteError(null);
     setDeletingId(profileId);
   };
 
-  // 3-1. 사용자 삭제 확정
+  // 3-1. 사용자 삭제 확정 (관리자 전용)
   const handleConfirmDelete = async (e: React.MouseEvent, profile: UserProfile) => {
     e.stopPropagation();
-    if (profiles.length <= 1) {
+    if (!isAdmin || profiles.length <= 1) {
       return;
     }
 
     setIsDeleting(true);
+    setDeleteError(null);
     try {
       await deleteProfile(profile.id, profile.name);
       if (profile.name === currentUserName) {
@@ -162,8 +173,9 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
       }
       onProfileCreated();
       setDeletingId(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('사용자 삭제 오류:', err);
+      setDeleteError(err instanceof Error ? err.message : '사용자 삭제에 실패했습니다.');
     } finally {
       setIsDeleting(false);
     }
@@ -192,10 +204,10 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
           <div className="flex items-center justify-between pb-2 border-b border-slate-100">
             <span className="text-xs font-bold text-slate-800 flex items-center gap-1">
               <User className="w-3.5 h-3.5 text-blue-600" />
-              <span>사용자 관리</span>
+              <span>사용자 목록</span>
             </span>
             <span className="text-[10px] text-slate-400">
-              총 {profiles.length}명 (클라우드 동기화)
+              총 {profiles.length}명
             </span>
           </div>
 
@@ -203,8 +215,8 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
           <div className="max-h-60 overflow-y-auto space-y-1.5 scrollbar-thin pr-0.5">
             {profiles.map((p) => {
               const isSelected = p.name === currentUserName;
-              const isEditingThis = editingId === p.id;
-              const isDeletingThis = deletingId === p.id;
+              const isEditingThis = isAdmin && editingId === p.id;
+              const isDeletingThis = isAdmin && deletingId === p.id;
 
               // 1. 삭제 확인 모드 UI
               if (isDeletingThis) {
@@ -220,6 +232,10 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
                       </span>
                     </div>
 
+                    {deleteError && (
+                      <p className="text-[10px] text-rose-600 font-medium">{deleteError}</p>
+                    )}
+
                     {profiles.length <= 1 ? (
                       <div className="flex items-center justify-between pt-1">
                         <span className="text-[10px] text-rose-500 font-semibold">
@@ -230,6 +246,7 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
                           onClick={(e) => {
                             e.stopPropagation();
                             setDeletingId(null);
+                            setDeleteError(null);
                           }}
                           className="px-2 py-1 bg-white border border-slate-200 hover:bg-slate-50 text-[10px] font-bold rounded-lg text-slate-700"
                         >
@@ -243,6 +260,7 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
                           onClick={(e) => {
                             e.stopPropagation();
                             setDeletingId(null);
+                            setDeleteError(null);
                           }}
                           disabled={isDeleting}
                           className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-medium rounded-lg text-slate-700"
@@ -349,103 +367,107 @@ export const UserProfileSelector: React.FC<UserProfileSelectorProps> = ({
                     )}
                   </div>
 
-                  {/* 우측 액션 버튼들 (이름 편집 & 삭제) */}
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => handleStartEdit(e, p)}
-                      title="이름 수정"
-                      className="p-1 text-slate-400 hover:text-blue-600 hover:bg-white rounded-md transition-all opacity-80 group-hover:opacity-100"
-                    >
-                      <Pencil className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => handleStartDelete(e, p.id)}
-                      title="사용자 삭제"
-                      className="p-1 text-slate-400 hover:text-rose-600 hover:bg-white rounded-md transition-all opacity-80 group-hover:opacity-100"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
+                  {/* 우측 액션 버튼들 (관리자 전용 이름 편집 & 삭제) */}
+                  {isAdmin && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => handleStartEdit(e, p)}
+                        title="이름 수정"
+                        className="p-1 text-slate-400 hover:text-blue-600 hover:bg-white rounded-md transition-all opacity-80 group-hover:opacity-100"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleStartDelete(e, p.id)}
+                        title="사용자 삭제"
+                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-white rounded-md transition-all opacity-80 group-hover:opacity-100"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
 
-          {/* 신규 사용자 추가 및 관리 모달 링크 섹션 */}
-          <div className="pt-2 border-t border-slate-100 space-y-1.5">
-            {!isAdding ? (
-              <div className="space-y-1">
+          {/* 신규 사용자 추가 및 관리 모달 링크 섹션 (관리자 전용) */}
+          {(isAdmin || onOpenManageModal) && (
+            <div className="pt-2 border-t border-slate-100 space-y-1.5">
+              {isAdmin && (
+                !isAdding ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAdding(true);
+                      setEditingId(null);
+                      setDeletingId(null);
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs font-semibold text-blue-600 bg-blue-50/70 hover:bg-blue-100/70 rounded-xl transition-all"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>+ 새 사용자 추가</span>
+                  </button>
+                ) : (
+                  <form onSubmit={handleCreateNewUser} className="space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newUserName}
+                        onChange={(e) => {
+                          setNewUserName(e.target.value);
+                          setAddError(null);
+                        }}
+                        placeholder="새 사용자 이름 입력..."
+                        maxLength={15}
+                        autoFocus
+                        className="flex-1 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-100 outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSubmitting || !newUserName.trim()}
+                        className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all shrink-0"
+                      >
+                        {isSubmitting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          '추가'
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAdding(false);
+                          setNewUserName('');
+                          setAddError(null);
+                        }}
+                        className="p-1 text-slate-400 hover:text-slate-600"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    {addError && <p className="text-[10px] text-rose-500 font-medium">{addError}</p>}
+                  </form>
+                )
+              )}
+
+              {onOpenManageModal && (
                 <button
                   type="button"
                   onClick={() => {
-                    setIsAdding(true);
-                    setEditingId(null);
-                    setDeletingId(null);
+                    setIsOpen(false);
+                    onOpenManageModal();
                   }}
-                  className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs font-semibold text-blue-600 bg-blue-50/70 hover:bg-blue-100/70 rounded-xl transition-all"
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-all"
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>+ 새 사용자 추가</span>
+                  <Settings className="w-3 h-3 text-slate-500" />
+                  <span>{isAdmin ? '사용자 관리 모달 열기' : '사용자 목록 보기'}</span>
                 </button>
-
-                {onOpenManageModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsOpen(false);
-                      onOpenManageModal();
-                    }}
-                    className="w-full flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-all"
-                  >
-                    <Settings className="w-3 h-3 text-slate-500" />
-                    <span>⚙️ 사용자 관리 모달 열기</span>
-                  </button>
-                )}
-              </div>
-            ) : (
-              <form onSubmit={handleCreateNewUser} className="space-y-2">
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={newUserName}
-                    onChange={(e) => {
-                      setNewUserName(e.target.value);
-                      setAddError(null);
-                    }}
-                    placeholder="새 사용자 이름 입력..."
-                    maxLength={15}
-                    autoFocus
-                    className="flex-1 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-100 outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isSubmitting || !newUserName.trim()}
-                    className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all shrink-0"
-                  >
-                    {isSubmitting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      '추가'
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsAdding(false);
-                      setNewUserName('');
-                      setAddError(null);
-                    }}
-                    className="p-1 text-slate-400 hover:text-slate-600"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                {addError && <p className="text-[10px] text-rose-500 font-medium">{addError}</p>}
-              </form>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

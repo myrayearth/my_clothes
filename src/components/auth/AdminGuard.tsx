@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import type { User } from '@supabase/supabase-js';
 import { verifyAdminAccess, signInWithKakao, signOutKakao } from '@/lib/auth';
 import { supabase } from '@/lib/storage';
 import { UserProfile } from '@/types/database';
@@ -13,8 +13,6 @@ import {
   Loader2,
   LogIn,
   LogOut,
-  AlertTriangle,
-  UserCheck,
 } from 'lucide-react';
 
 interface AdminGuardProps {
@@ -22,62 +20,103 @@ interface AdminGuardProps {
 }
 
 export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
-  const router = useRouter();
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [accessError, setAccessError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
+  const [isSwitching, setIsSwitching] = useState<boolean>(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
-  // 권한 검증 실행 함수
-  const checkAccess = async () => {
+  const checkSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  // 권한 검증 실행 함수 (요청 순번 및 언마운트 가드)
+  const checkAccess = useCallback(async () => {
+    const reqSeq = ++checkSeqRef.current;
     setIsLoading(true);
+    setAccessError(null);
     try {
       const result = await verifyAdminAccess();
+      if (!isMountedRef.current || reqSeq !== checkSeqRef.current) return;
       setIsAuthenticated(result.isAuthenticated);
       setIsAdmin(result.isAdmin);
       setUser(result.user);
       setProfile(result.profile);
-    } catch (e) {
+      setAccessError(result.error ?? null);
+    } catch (e: unknown) {
+      if (!isMountedRef.current || reqSeq !== checkSeqRef.current) return;
       console.error('AdminGuard check error:', e);
       setIsAuthenticated(false);
       setIsAdmin(false);
+      setUser(null);
+      setProfile(null);
+      setAccessError(e instanceof Error ? e.message : '권한 확인 중 오류가 발생했습니다.');
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current && reqSeq === checkSeqRef.current) {
+        setIsLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    checkAccess();
+    isMountedRef.current = true;
+    void checkAccess();
 
-    if (!supabase) return;
+    if (!supabase) {
+      return () => {
+        isMountedRef.current = false;
+        checkSeqRef.current += 1;
+      };
+    }
 
     // 인증 상태 실시간 리스너
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(() => {
-      checkAccess();
+      void checkAccess();
     });
 
     return () => {
+      isMountedRef.current = false;
+      checkSeqRef.current += 1;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [checkAccess]);
 
   const handleKakaoLogin = async () => {
     setIsLoggingIn(true);
+    setSwitchError(null);
     try {
       await signInWithKakao();
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('로그인 시작 실패:', err);
-      setIsLoggingIn(false);
+      if (isMountedRef.current) {
+        setSwitchError(err instanceof Error ? err.message : '로그인 시작에 실패했습니다.');
+        setIsLoggingIn(false);
+      }
     }
   };
 
   const handleSwitchAccount = async () => {
-    await signOutKakao();
-    await signInWithKakao();
+    setIsSwitching(true);
+    setSwitchError(null);
+    try {
+      await signOutKakao();
+      await signInWithKakao();
+    } catch (err: unknown) {
+      console.error('계정 전환 실패:', err);
+      if (isMountedRef.current) {
+        setSwitchError(
+          err instanceof Error
+            ? err.message
+            : '기존 세션을 로그아웃하지 못해 계정을 전환할 수 없습니다.'
+        );
+        setIsSwitching(false);
+      }
+    }
   };
 
   // 1. 권한 확인 로딩 중
@@ -120,6 +159,12 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
             </p>
           </div>
 
+          {switchError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 font-medium">
+              {switchError}
+            </div>
+          )}
+
           <div className="space-y-2.5 pt-2">
             <button
               onClick={handleKakaoLogin}
@@ -149,7 +194,9 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
 
   // 3. 일반 로그인 사용자 (관리자 권한 없음)
   if (!isAdmin) {
-    const currentName = profile?.name || user?.user_metadata?.name || '사용자';
+    const metaName =
+      typeof user?.user_metadata?.name === 'string' ? user.user_metadata.name : undefined;
+    const currentName = profile?.name || metaName || '사용자';
     const currentEmail = profile?.email || user?.email || '이메일 미제공';
 
     return (
@@ -187,6 +234,12 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
             </div>
           </div>
 
+          {(switchError || accessError) && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 font-medium text-left">
+              {switchError || `권한 확인 오류: ${accessError}`}
+            </div>
+          )}
+
           <div className="space-y-2.5 pt-1">
             <Link
               href="/"
@@ -198,10 +251,15 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
 
             <button
               onClick={handleSwitchAccount}
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold rounded-2xl transition-all active:scale-[0.98]"
+              disabled={isSwitching}
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold rounded-2xl transition-all active:scale-[0.98] disabled:opacity-50"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>관리자 계정으로 전환 (다시 로그인)</span>
+              {isSwitching ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <LogOut className="w-3.5 h-3.5" />
+              )}
+              <span>{isSwitching ? '계정 전환 중...' : '관리자 계정으로 전환 (다시 로그인)'}</span>
             </button>
           </div>
         </div>

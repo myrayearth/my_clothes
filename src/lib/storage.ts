@@ -294,17 +294,28 @@ export function saveLocalProfile(profile: UserProfile): void {
   }
 }
 
+function matchesLocalProfileLog(
+  log: OutfitLog,
+  targetProfileId: string,
+  targetUserName: string
+): boolean {
+  if (log.user_id) {
+    return log.user_id === targetProfileId;
+  }
+  return log.user_name === targetUserName;
+}
+
 function updateLocalProfileName(id: string, oldName: string, newName: string) {
   if (typeof window === 'undefined') return;
   try {
     const profiles = getLocalProfiles().map((p) =>
-      p.id === id || p.name === oldName ? { ...p, name: newName } : p
+      (p.id ? p.id === id : p.name === oldName) ? { ...p, name: newName } : p
     );
     localStorage.setItem(LOCAL_PROFILES_KEY, JSON.stringify(profiles));
 
     const currentActive = getSavedActiveUser();
-    if (currentActive === oldName) {
-      const existingId = getSavedActiveUserId();
+    const existingId = getSavedActiveUserId();
+    if (existingId ? existingId === id : currentActive === oldName) {
       saveActiveUser(existingId ? { id: existingId, name: newName } : newName);
     }
 
@@ -312,7 +323,7 @@ function updateLocalProfileName(id: string, oldName: string, newName: string) {
     if (rawLogs) {
       const logs: OutfitLog[] = JSON.parse(rawLogs);
       const updatedLogs = logs.map((log) =>
-        log.user_name === oldName ? { ...log, user_name: newName } : log
+        matchesLocalProfileLog(log, id, oldName) ? { ...log, user_name: newName } : log
       );
       localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(updatedLogs));
     }
@@ -324,15 +335,15 @@ function updateLocalProfileName(id: string, oldName: string, newName: string) {
 function deleteLocalProfile(id: string, name: string) {
   if (typeof window === 'undefined') return;
   try {
-    const profiles = getLocalProfiles().filter(
-      (p) => p.id !== id && p.name !== name
+    const profiles = getLocalProfiles().filter((p) =>
+      p.id ? p.id !== id : p.name !== name
     );
     localStorage.setItem(LOCAL_PROFILES_KEY, JSON.stringify(profiles));
 
     const rawLogs = localStorage.getItem(LOCAL_LOGS_KEY);
     if (rawLogs) {
       const logs: OutfitLog[] = JSON.parse(rawLogs);
-      const filtered = logs.filter((log) => log.user_name !== name);
+      const filtered = logs.filter((log) => !matchesLocalProfileLog(log, id, name));
       localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(filtered));
     }
   } catch (e) {
@@ -354,8 +365,7 @@ export async function fetchProfiles(): Promise<UserProfile[]> {
 
       if (!error && data) {
         if (data.length === 0) {
-          const seed = await createProfile('기본 사용자');
-          return [seed];
+          return getLocalProfiles();
         }
         if (typeof window !== 'undefined') {
           localStorage.setItem(LOCAL_PROFILES_KEY, JSON.stringify(data));
@@ -373,7 +383,7 @@ export async function fetchProfiles(): Promise<UserProfile[]> {
 }
 
 /**
- * 신규 사용자 프로필 생성 (Supabase DB INSERT 최우선)
+ * 신규 사용자 프로필 생성 (관리자 전용, Supabase DB INSERT 최우선)
  */
 export async function createProfile(name: string): Promise<UserProfile> {
   const trimmed = name.trim();
@@ -398,6 +408,8 @@ export async function createProfile(name: string): Promise<UserProfile> {
         throw new Error(
           error.code === '23505'
             ? '이미 존재하는 사용자 이름입니다.'
+            : error.code === '42501'
+            ? '프로필 생성은 관리자 계정에서만 가능합니다.'
             : `사용자 생성 실패: ${error.message}`
         );
       }
@@ -417,7 +429,7 @@ export async function createProfile(name: string): Promise<UserProfile> {
 }
 
 /**
- * 사용자 이름 변경 (profiles 테이블 및 outfit_logs 연쇄 업데이트)
+ * 사용자 이름 변경 (관리자 전용 단일 트랜잭션 RPC로 profiles · outfit_logs · temperature_evaluations 동기화)
  */
 export async function updateProfile(
   id: string,
@@ -429,32 +441,39 @@ export async function updateProfile(
     throw new Error('변경할 사용자 이름을 입력해주세요.');
   }
 
-  if (supabase) {
+  const client = supabase;
+  if (client && isUuid(id)) {
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .update({ name: trimmed })
-        .eq('id', id)
-        .select()
-        .single();
+      const { data, error } = await client.rpc('admin_rename_profile_with_logs', {
+        target_profile_id: id,
+        new_name: trimmed,
+      });
 
       if (error) {
-        console.error('Supabase update profile error:', error);
+        console.error('Supabase admin_rename_profile_with_logs error:', error);
         throw new Error(
-          error.code === '23505'
+          error.code === 'PGRST202'
+            ? '프로필 수정 DB 마이그레이션이 적용되지 않아 변경을 중단했습니다.'
+            : error.code === '23505'
             ? '이미 존재하는 사용자 이름입니다.'
+            : error.code === '42501'
+            ? '프로필 이름 변경은 관리자 권한이 필요합니다.'
+            : error.code === 'P0002'
+            ? '수정할 사용자 프로필을 찾을 수 없습니다.'
             : `사용자 이름 변경 실패: ${error.message}`
         );
       }
 
-      // 과거 복장 기록의 user_name도 연쇄 업데이트
-      await supabase
-        .from('outfit_logs')
-        .update({ user_name: trimmed })
-        .eq('user_name', oldName);
+      const updatedProfile = Array.isArray(data)
+        ? (data[0] as UserProfile | undefined)
+        : (data as UserProfile | null);
+
+      if (!updatedProfile || !updatedProfile.id) {
+        throw new Error('사용자 이름 변경 결과를 확인할 수 없습니다.');
+      }
 
       updateLocalProfileName(id, oldName, trimmed);
-      return data as UserProfile;
+      return updatedProfile;
     } catch (e: unknown) {
       console.warn('Supabase update profile error:', e);
       throw e;
@@ -470,25 +489,28 @@ export async function updateProfile(
 }
 
 /**
- * 사용자 프로필 삭제 (profiles 테이블 및 관련 기록 삭제)
+ * 사용자 프로필 삭제 (관리자 전용 단일 트랜잭션 RPC만 사용, 비트랜잭션 폴백 제거)
  */
 export async function deleteProfile(id: string, name: string): Promise<void> {
-  if (supabase) {
+  const client = supabase;
+  if (client && isUuid(id)) {
     try {
-      const { error } = await supabase
-        .from('profiles')
-        .delete()
-        .eq('id', id);
+      const { error: rpcError } = await client.rpc('admin_delete_profile_with_logs', {
+        target_profile_id: id,
+      });
 
-      if (error) {
-        console.error('Supabase delete profile error:', error);
-        throw new Error(`사용자 삭제 실패: ${error.message}`);
+      if (rpcError) {
+        console.error('Supabase admin_delete_profile_with_logs error:', rpcError);
+        throw new Error(
+          rpcError.code === 'PGRST202'
+            ? '프로필 삭제 DB 마이그레이션이 적용되지 않아 삭제를 중단했습니다.'
+            : rpcError.code === '42501'
+            ? '프로필 삭제는 관리자 권한이 필요합니다.'
+            : rpcError.code === 'P0002'
+            ? '삭제할 사용자 프로필을 찾을 수 없습니다.'
+            : `사용자 삭제 실패: ${rpcError.message}`
+        );
       }
-
-      await supabase
-        .from('outfit_logs')
-        .delete()
-        .eq('user_name', name);
     } catch (e: unknown) {
       console.warn('Supabase delete profile error:', e);
       throw e;

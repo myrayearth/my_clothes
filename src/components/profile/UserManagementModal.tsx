@@ -23,6 +23,7 @@ interface UserManagementModalProps {
   profiles: UserProfile[];
   onSelectUser: (name: string, id?: string) => void;
   onProfilesChanged: () => void;
+  isAdmin?: boolean;
 }
 
 export const UserManagementModal: React.FC<UserManagementModalProps> = ({
@@ -32,6 +33,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   profiles,
   onSelectUser,
   onProfilesChanged,
+  isAdmin = false,
 }) => {
   // 신규 사용자 추가 상태
   const [newUserName, setNewUserName] = useState('');
@@ -47,12 +49,14 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   // 사용자 삭제 상태
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  // 1. 신규 사용자 추가
+  // 1. 신규 사용자 추가 (관리자 전용)
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     const trimmed = newUserName.trim();
     if (!trimmed) {
       setAddError('사용자 이름을 입력해주세요.');
@@ -71,24 +75,27 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       setNewUserName('');
       onProfilesChanged();
       onSelectUser(created.name, created.id);
-    } catch (err: any) {
-      setAddError(err.message || '사용자 생성에 실패했습니다.');
+    } catch (err: unknown) {
+      setAddError(err instanceof Error ? err.message : '사용자 생성에 실패했습니다.');
     } finally {
       setIsAdding(false);
     }
   };
 
-  // 2. 수정 진입
+  // 2. 수정 진입 (관리자 전용)
   const handleStartEdit = (profile: UserProfile) => {
+    if (!isAdmin) return;
     setDeletingId(null);
+    setDeleteError(null);
     setEditingId(profile.id);
     setEditName(profile.name);
     setEditError(null);
   };
 
-  // 2-1. 수정 저장
+  // 2-1. 수정 저장 (관리자 전용)
   const handleSaveEdit = async (e: React.FormEvent, profile: UserProfile) => {
     e.preventDefault();
+    if (!isAdmin) return;
     const trimmed = editName.trim();
     if (!trimmed) {
       setEditError('사용자 이름을 입력해주세요.');
@@ -114,24 +121,27 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       }
       onProfilesChanged();
       setEditingId(null);
-    } catch (err: any) {
-      setEditError(err.message || '사용자 이름 수정에 실패했습니다.');
+    } catch (err: unknown) {
+      setEditError(err instanceof Error ? err.message : '사용자 이름 수정에 실패했습니다.');
     } finally {
       setIsUpdating(false);
     }
   };
 
-  // 3. 삭제 진입
+  // 3. 삭제 진입 (관리자 전용)
   const handleStartDelete = (profileId: string) => {
+    if (!isAdmin) return;
     setEditingId(null);
+    setDeleteError(null);
     setDeletingId(profileId);
   };
 
-  // 3-1. 삭제 확정
+  // 3-1. 삭제 확정 (관리자 전용)
   const handleConfirmDelete = async (profile: UserProfile) => {
-    if (profiles.length <= 1) return;
+    if (!isAdmin || profiles.length <= 1) return;
 
     setIsDeleting(true);
+    setDeleteError(null);
     try {
       await deleteProfile(profile.id, profile.name);
       // 만약 현재 선택된 사용자가 삭제된 경우 다른 사용자로 자동 전환
@@ -145,8 +155,9 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       }
       onProfilesChanged();
       setDeletingId(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('사용자 삭제 오류:', err);
+      setDeleteError(err instanceof Error ? err.message : '사용자 삭제에 실패했습니다.');
     } finally {
       setIsDeleting(false);
     }
@@ -174,10 +185,12 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
             </span>
             <div>
               <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                사용자 관리 (편집 / 삭제)
+                {isAdmin ? '사용자 관리 (편집 / 삭제)' : '사용자 목록'}
               </h3>
               <p className="text-xs text-slate-500">
-                사용자 이름을 변경하거나 삭제할 수 있으며 Supabase DB와 실시간 동기화됩니다.
+                {isAdmin
+                  ? '사용자 이름을 변경하거나 삭제할 수 있으며 Supabase DB와 실시간 동기화됩니다.'
+                  : '프로필 생성·수정·삭제는 관리자 계정에서만 이용할 수 있습니다.'}
               </p>
             </div>
           </div>
@@ -193,36 +206,38 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
         {/* 모달 본문 */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1 scrollbar-thin">
-          {/* 1. 신규 사용자 추가 영역 */}
-          <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-2">
-            <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-              <UserPlus className="w-3.5 h-3.5 text-blue-600" />
-              <span>새 사용자 등록</span>
-            </span>
+          {/* 1. 신규 사용자 추가 영역 (관리자 전용) */}
+          {isAdmin && (
+            <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-2">
+              <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <UserPlus className="w-3.5 h-3.5 text-blue-600" />
+                <span>새 사용자 등록</span>
+              </span>
 
-            <form onSubmit={handleAddUser} className="flex gap-2">
-              <input
-                type="text"
-                value={newUserName}
-                onChange={(e) => {
-                  setNewUserName(e.target.value);
-                  setAddError(null);
-                }}
-                placeholder="추가할 사용자 이름 입력..."
-                maxLength={15}
-                className="flex-1 px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:border-blue-500 focus:ring-1 focus:ring-blue-100 outline-none"
-              />
-              <button
-                type="submit"
-                disabled={isAdding || !newUserName.trim()}
-                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1 shrink-0 active:scale-95 shadow-2xs"
-              >
-                {isAdding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
-                <span>추가</span>
-              </button>
-            </form>
-            {addError && <p className="text-xs text-rose-500 font-medium px-1">{addError}</p>}
-          </div>
+              <form onSubmit={handleAddUser} className="flex gap-2">
+                <input
+                  type="text"
+                  value={newUserName}
+                  onChange={(e) => {
+                    setNewUserName(e.target.value);
+                    setAddError(null);
+                  }}
+                  placeholder="추가할 사용자 이름 입력..."
+                  maxLength={15}
+                  className="flex-1 px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:border-blue-500 focus:ring-1 focus:ring-blue-100 outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isAdding || !newUserName.trim()}
+                  className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1 shrink-0 active:scale-95 shadow-2xs"
+                >
+                  {isAdding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
+                  <span>추가</span>
+                </button>
+              </form>
+              {addError && <p className="text-xs text-rose-500 font-medium px-1">{addError}</p>}
+            </div>
+          )}
 
           {/* 2. 등록된 사용자 목록 영역 */}
           <div className="space-y-2.5">
@@ -236,8 +251,8 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
             <div className="space-y-2">
               {profiles.map((p) => {
                 const isSelected = p.name === currentUserName;
-                const isEditingThis = editingId === p.id;
-                const isDeletingThis = deletingId === p.id;
+                const isEditingThis = isAdmin && editingId === p.id;
+                const isDeletingThis = isAdmin && deletingId === p.id;
 
                 // 2-A. 삭제 확인 상태
                 if (isDeletingThis) {
@@ -253,6 +268,10 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                         </span>
                       </div>
 
+                      {deleteError && (
+                        <p className="text-xs text-rose-600 font-medium px-1">{deleteError}</p>
+                      )}
+
                       {profiles.length <= 1 ? (
                         <div className="flex items-center justify-between pt-1">
                           <span className="text-xs text-rose-600 font-bold">
@@ -260,7 +279,10 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                           </span>
                           <button
                             type="button"
-                            onClick={() => setDeletingId(null)}
+                            onClick={() => {
+                              setDeletingId(null);
+                              setDeleteError(null);
+                            }}
                             className="px-2.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold rounded-xl text-slate-700"
                           >
                             확인
@@ -270,7 +292,10 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                         <div className="flex items-center justify-end gap-2 pt-1">
                           <button
                             type="button"
-                            onClick={() => setDeletingId(null)}
+                            onClick={() => {
+                              setDeletingId(null);
+                              setDeleteError(null);
+                            }}
                             disabled={isDeleting}
                             className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-xs font-medium rounded-xl text-slate-700 active:scale-95 transition-all"
                           >
@@ -372,7 +397,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                       </div>
                     </div>
 
-                    {/* 우측 버튼 액션 (선택, 수정, 삭제) */}
+                    {/* 우측 버튼 액션 (선택 및 관리자 전용 수정/삭제) */}
                     <div className="flex items-center gap-1.5 shrink-0">
                       {!isSelected && (
                         <button
@@ -383,22 +408,26 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                           선택
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleStartEdit(p)}
-                        title="사용자 이름 수정 (연필)"
-                        className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleStartDelete(p.id)}
-                        title="사용자 삭제 (휴지통)"
-                        className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEdit(p)}
+                            title="사용자 이름 수정 (연필)"
+                            className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartDelete(p.id)}
+                            title="사용자 삭제 (휴지통)"
+                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );

@@ -10,26 +10,36 @@ export default function AuthCallbackPage() {
   const router = useRouter();
 
   useEffect(() => {
-    if (!supabase) {
-      router.replace('/');
-      return;
-    }
+    let isMounted = true;
 
     const client = supabase;
+    if (!client) {
+      router.replace('/');
+      return () => {
+        isMounted = false;
+      };
+    }
+
     const handleCallback = async () => {
       try {
         const { data } = await client.auth.getSession();
         if (data?.session?.user) {
           await syncKakaoUserProfile(data.session.user);
         }
-      } catch (err) {
+      } catch (err: unknown) {
         console.error('인증 콜백 처리 에러:', err);
       } finally {
-        router.replace('/');
+        if (isMounted) {
+          router.replace('/');
+        }
       }
     };
 
-    handleCallback();
+    void handleCallback();
+
+    return () => {
+      isMounted = false;
+    };
   }, [router]);
 
   return (

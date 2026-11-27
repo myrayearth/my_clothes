@@ -12,7 +12,7 @@ const NO_STORE_HEADERS: Record<string, string> = {
 
 interface KeepAliveSuccessResponse {
   ok: true;
-  table: 'profiles';
+  table: 'keep_alive_ping' | 'outfit_logs';
   rowCount: number;
   timestamp: string;
 }
@@ -95,13 +95,63 @@ export async function GET(request: NextRequest): Promise<NextResponse<KeepAliveR
   }
 
   try {
+    const { data: pingOk, error: pingError } = await supabase.rpc('keep_alive_ping');
+
+    if (!pingError) {
+      if (pingOk !== true) {
+        console.error('[keep-alive] keep_alive_ping RPC returned unexpected value:', pingOk);
+        return NextResponse.json<KeepAliveResponse>(
+          {
+            ok: false,
+            error: 'Database keep-alive check failed',
+            timestamp: new Date().toISOString(),
+          },
+          {
+            status: 500,
+            headers: NO_STORE_HEADERS,
+          }
+        );
+      }
+
+      return NextResponse.json<KeepAliveResponse>(
+        {
+          ok: true,
+          table: 'keep_alive_ping',
+          rowCount: 1,
+          timestamp: new Date().toISOString(),
+        },
+        {
+          status: 200,
+          headers: NO_STORE_HEADERS,
+        }
+      );
+    }
+
+    const isMissingPingRpc = pingError.code === 'PGRST202';
+
+    if (!isMissingPingRpc) {
+      console.error('[keep-alive] Supabase keep_alive_ping RPC failed:', pingError.message);
+      return NextResponse.json<KeepAliveResponse>(
+        {
+          ok: false,
+          error: 'Database keep-alive check failed',
+          timestamp: new Date().toISOString(),
+        },
+        {
+          status: 500,
+          headers: NO_STORE_HEADERS,
+        }
+      );
+    }
+
+    // 마이그레이션 적용 전 호환 폴백 (profiles 비공개화 이후에도 안전하게 id만 최소 조회)
     const { data, error } = await supabase
-      .from('profiles')
+      .from('outfit_logs')
       .select('id')
       .limit(1);
 
     if (error) {
-      console.error('[keep-alive] Supabase query failed:', error.message);
+      console.error('[keep-alive] Supabase fallback query failed:', error.message);
       return NextResponse.json<KeepAliveResponse>(
         {
           ok: false,
@@ -118,7 +168,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<KeepAliveR
     return NextResponse.json<KeepAliveResponse>(
       {
         ok: true,
-        table: 'profiles',
+        table: 'outfit_logs',
         rowCount: data?.length ?? 0,
         timestamp: new Date().toISOString(),
       },

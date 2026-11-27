@@ -2,53 +2,65 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { signInWithKakao, signOutKakao, isUserAdmin } from '@/lib/auth';
+import { signInWithKakao, signOutKakao } from '@/lib/auth';
 import { UserProfile } from '@/types/database';
-import { LogOut, Loader2, User as UserIcon, BarChart3, ShieldCheck } from 'lucide-react';
+import { LogOut, Loader2, BarChart3, AlertCircle, X } from 'lucide-react';
 
 interface KakaoAuthBarProps {
   currentProfile: UserProfile | null;
   isAuthenticated: boolean;
+  isAdmin?: boolean;
   onAuthChange: () => void;
 }
 
 export const KakaoAuthBar: React.FC<KakaoAuthBarProps> = ({
   currentProfile,
   isAuthenticated,
+  isAdmin = false,
   onAuthChange,
 }) => {
   const [isLoading, setIsLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const handleLogin = async () => {
     setIsLoading(true);
+    setAuthError(null);
     try {
       await signInWithKakao();
-    } catch (err) {
+    } catch (err: unknown) {
       console.error(err);
-      alert('카카오 로그인 중 오류가 발생했습니다.');
+      setAuthError(
+        err instanceof Error ? err.message : '카카오 로그인 중 오류가 발생했습니다.'
+      );
       setIsLoading(false);
     }
   };
 
   const handleLogout = async () => {
     setIsLoading(true);
+    setAuthError(null);
     try {
       await signOutKakao();
       onAuthChange();
-    } catch (err) {
+    } catch (err: unknown) {
       console.error(err);
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : '로그아웃에 실패했습니다. 잠시 후 다시 시도해 주세요.'
+      );
     } finally {
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="relative flex items-center gap-2">
       {isAuthenticated && currentProfile ? (
         // 로그인 상태 UI
         <div className="flex items-center gap-1.5 sm:gap-2">
-          {/* 관리자인 경우 관리자 대시보드 바로가기 버튼 */}
-          {(currentProfile.role === 'admin' || isUserAdmin(currentProfile)) && (
+          {/* 서버 RPC 기준 관리자인 경우에만 관리자 대시보드 바로가기 버튼 노출 */}
+          {isAdmin && (
             <Link
               href="/admin/evaluations"
               className="flex items-center gap-1.5 px-2.5 py-1.5 bg-brand-50 hover:bg-brand-100 text-brand-700 text-xs font-bold rounded-xl border border-brand-200 transition-all active:scale-95 shadow-2xs"
@@ -96,7 +108,7 @@ export const KakaoAuthBar: React.FC<KakaoAuthBarProps> = ({
                 <span className="text-[9px] font-extrabold px-1 py-0.2 bg-[#FEE500] text-[#191919] rounded">
                   카카오
                 </span>
-                {(currentProfile.role === 'admin' || isUserAdmin(currentProfile)) && (
+                {isAdmin && (
                   <span className="text-[9px] font-bold px-1 py-0.2 bg-brand-100 text-brand-700 rounded border border-brand-200">
                     Admin
                   </span>
@@ -113,7 +125,7 @@ export const KakaoAuthBar: React.FC<KakaoAuthBarProps> = ({
               onClick={handleLogout}
               disabled={isLoading}
               className="ml-1 p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all active:scale-95 disabled:opacity-50"
-              title="카카오 로그아웃 (기본 사용자로 전환)"
+              title="카카오 로그아웃 (게스트로 전환)"
             >
               {isLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -148,6 +160,24 @@ export const KakaoAuthBar: React.FC<KakaoAuthBarProps> = ({
               </svg>
             )}
             <span>카카오 로그인</span>
+          </button>
+        </div>
+      )}
+
+      {authError && (
+        <div
+          role="alert"
+          className="absolute right-0 top-full mt-2 z-50 w-64 p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium rounded-xl shadow-lg flex items-start gap-2"
+        >
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <span className="flex-1 text-left leading-snug">{authError}</span>
+          <button
+            type="button"
+            onClick={() => setAuthError(null)}
+            className="text-rose-400 hover:text-rose-700 shrink-0"
+            title="닫기"
+          >
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
