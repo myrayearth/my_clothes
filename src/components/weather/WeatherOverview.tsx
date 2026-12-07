@@ -63,7 +63,7 @@ export const WeatherOverview: React.FC<WeatherOverviewProps> = React.memo(
     const shouldShowReturnGuide =
       !isManual && (isReturnMode || (!isCurrentActive && !!onSelectCurrent));
 
-    // 체감 기온 기준 우선 (산출 불가 시 실제 기온으로 폴백)
+    // 실제 기온 기준 우선 (보조 표기용 체감 기온은 산출 불가 시 실제 기온으로 폴백)
     const hasApparent =
       typeof weather.currentApparentTemp === 'number' && !isNaN(weather.currentApparentTemp);
     const displayApparent = hasApparent ? weather.currentApparentTemp : weather.currentTemp;
@@ -163,16 +163,16 @@ export const WeatherOverview: React.FC<WeatherOverviewProps> = React.memo(
               <div>
                 <div className="flex items-baseline gap-3">
                   <div className="flex items-baseline gap-1.5">
-                    <span className="text-sm font-bold text-brand-600">체감</span>
+                    <span className="text-sm font-bold text-brand-600">기온</span>
                     <span
                       className="text-5xl sm:text-6xl font-black text-slate-900 tracking-[-0.04em] leading-none tabular-nums"
-                      title={`체감 기온 ${displayApparent}°C`}
+                      title={`실제 기온 ${weather.currentTemp}°C`}
                     >
-                      {displayApparent}°
+                      {weather.currentTemp}°
                     </span>
                   </div>
                   <span className="text-sm font-medium text-slate-600 tabular-nums">
-                    실제 기온 {weather.currentTemp}°
+                    체감 {displayApparent}°
                   </span>
                 </div>
 
@@ -300,13 +300,13 @@ export const WeatherOverview: React.FC<WeatherOverviewProps> = React.memo(
           ) : (
             <div className="flex items-center justify-between w-full gap-2 flex-wrap text-slate-600">
               <span>
-                현재 관측 체감{' '}
-                <strong className="text-slate-900 font-semibold">{displayApparent}°C</strong>
-                {displayApparent !== manualTemp && (
+                현재 기온{' '}
+                <strong className="text-slate-900 font-semibold">{weather.currentTemp}°C</strong>
+                {weather.currentTemp !== manualTemp && (
                   <span className="text-brand-700 font-semibold ml-1.5">
-                    ({manualTemp - displayApparent > 0
-                      ? `+${manualTemp - displayApparent}`
-                      : manualTemp - displayApparent}°C 차이)
+                    ({manualTemp - weather.currentTemp > 0
+                      ? `+${manualTemp - weather.currentTemp}`
+                      : manualTemp - weather.currentTemp}°C 차이)
                   </span>
                 )}
               </span>

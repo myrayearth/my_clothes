@@ -22,7 +22,7 @@ interface OutfitGaugeCardProps {
 }
 
 export const OutfitGaugeCard: React.FC<OutfitGaugeCardProps> = React.memo(
-  ({ temperature, actualTemperature, selection, isManual = false }) => {
+  ({ temperature, apparentTemperature, selection, isManual = false }) => {
     const fullCardRef = useRef<HTMLDivElement>(null);
     const isDockedRef = useRef(false);
     const [isDocked, setIsDocked] = useState(false);
@@ -149,13 +149,15 @@ export const OutfitGaugeCard: React.FC<OutfitGaugeCardProps> = React.memo(
       <div className="flex items-center justify-between gap-2 flex-wrap tabular-nums">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-sm text-slate-700 font-semibold truncate">
-            현재 기준 체감{' '}
+            현재 기준 기온{' '}
             <strong className="text-brand-700 font-bold">{temperature}°C</strong>
-            {actualTemperature !== undefined && actualTemperature !== temperature && (
-              <span className="ml-1.5 text-[13px] text-slate-500 font-normal">
-                (실제 기온 {actualTemperature}°C)
-              </span>
-            )}
+            {!isManual &&
+              apparentTemperature !== undefined &&
+              apparentTemperature !== temperature && (
+                <span className="ml-1.5 text-[13px] text-slate-500 font-normal">
+                  (체감 {apparentTemperature}°C)
+                </span>
+              )}
           </span>
         </div>
 
@@ -200,7 +202,7 @@ export const OutfitGaugeCard: React.FC<OutfitGaugeCardProps> = React.memo(
             <span className={isLeftOverflow ? 'text-rose-700 font-bold' : ''}>
               더 따뜻함 (+더움)
             </span>
-            <span className="font-bold text-slate-800">목표 체감 {temperature}°C</span>
+            <span className="font-bold text-slate-800">기준 기온 {temperature}°C</span>
             <span className={isRightOverflow ? 'text-sky-700 font-bold' : ''}>
               더 시원함 (-추움)
             </span>

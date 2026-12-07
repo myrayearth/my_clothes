@@ -218,9 +218,8 @@ export default function HomePage() {
       slots.forEach((slot) => {
         const slotItem = weatherData.timeSlots[slot];
         if (!slotItem) return;
-        // 체감 기온 기준 우선 (산출 불가 시 실제 기온으로 폴백)
-        const hasApparent = typeof slotItem.apparentTemperature === 'number' && !isNaN(slotItem.apparentTemperature);
-        const slotTemp = hasApparent ? slotItem.apparentTemperature : slotItem.temperature;
+        // 실제 기온 기준
+        const slotTemp = slotItem.temperature;
         const rule = getOutfitRuleByTemperature(slotTemp);
 
         // 개인화 및 오염 방지 가중치 추천 산출
@@ -264,8 +263,8 @@ export default function HomePage() {
   const recalculateForecastSelections = useCallback(
     (day: DailyForecastItem, currentLogs?: OutfitLog[]) => {
       const logs = currentLogs ?? outfitLogsRef.current;
-      const morningTemp = day.apparentTempMin ?? day.tempMin;
-      const dayTemp = day.apparentTempMax ?? day.tempMax;
+      const morningTemp = day.tempMin;
+      const dayTemp = day.tempMax;
       const eveningTemp = Math.round((morningTemp + dayTemp) / 2);
 
       const morningRec = calculateWeightedRecommendations(
@@ -345,13 +344,8 @@ export default function HomePage() {
           }
         }
 
-        // 수동 점검 기본값도 현재 체감 기온(산출 불가 시 실제 기온)으로 동기화 (추천 계산은 아래 useEffect에서 단일 수행)
-        const curApparent = data.currentApparentTemp;
-        const curTemp = Math.round(data.currentTemp);
-        const curTarget =
-          typeof curApparent === 'number' && !isNaN(curApparent)
-            ? Math.round(curApparent)
-            : curTemp;
+        // 수동 점검 기본값도 현재 실제 기온으로 동기화 (추천 계산은 아래 useEffect에서 단일 수행)
+        const curTarget = Math.round(data.currentTemp);
         manualTempRef.current = curTarget;
         setManualTemp(curTarget);
         weatherRef.current = data;
@@ -404,7 +398,7 @@ export default function HomePage() {
     recalculateForecastSelections,
   ]);
 
-  // 주간 예보 미래 일자(D+1 ~ D+6) 클릭 핸들러 (최저/최고 체감 기온 추천 갱신)
+  // 주간 예보 미래 일자(D+1 ~ D+6) 클릭 핸들러 (최저/최고 실제 기온 추천 갱신)
   const handleSelectForecastDate = useCallback(
     (date: string, day: DailyForecastItem) => {
       setRecommendationMode('DAILY_FORECAST_MODE');
@@ -782,7 +776,7 @@ export default function HomePage() {
 
   const handleKakaoLoginClick = useCallback(() => signInWithKakao(), []);
 
-  // 모드별 활성화된 기준 기온(체감 우선), 실제 기온, 시간대 라벨, 코디 선택 계산
+  // 모드별 활성화된 기준 기온(실제 기온), 체감 기온, 시간대 라벨, 코디 선택 계산
   const effectiveData = useMemo(() => {
     if (recommendationMode === 'MANUAL_MODE') {
       return {
@@ -801,14 +795,14 @@ export default function HomePage() {
       const dayApp = selectedForecastItem.apparentTempMax ?? selectedForecastItem.tempMax;
       const eveningApp = Math.round((morningApp + dayApp) / 2);
 
-      const target = slot === '08:00' ? morningApp : slot === '13:00' ? dayApp : eveningApp;
+      const apparent = slot === '08:00' ? morningApp : slot === '13:00' ? dayApp : eveningApp;
       const actual = slot === '08:00' ? selectedForecastItem.tempMin : slot === '13:00' ? selectedForecastItem.tempMax : Math.round((selectedForecastItem.tempMin + selectedForecastItem.tempMax) / 2);
       const subLabel = slot === '08:00' ? '아침(최저)' : slot === '13:00' ? '낮(최고)' : '저녁';
 
       return {
-        targetTemp: target,
+        targetTemp: actual,
         temperature: actual,
-        apparentTemperature: target,
+        apparentTemperature: apparent,
         timeSlotLabel: `${selectedForecastItem.dayName} ${subLabel}`,
         slotKey: slot,
         selection:
@@ -821,7 +815,7 @@ export default function HomePage() {
     const actualTemp = currentSlotWeather ? currentSlotWeather.temperature : 15;
     const rawApparent = currentSlotWeather ? currentSlotWeather.apparentTemperature : undefined;
     const apparentTemp = (typeof rawApparent === 'number' && !isNaN(rawApparent)) ? rawApparent : actualTemp;
-    const targetTemp = apparentTemp;
+    const targetTemp = actualTemp;
     const label =
       selectedSlot === 'current'
         ? '실시간 현재'
@@ -922,7 +916,7 @@ export default function HomePage() {
     };
   }, [selectedForecastItem]);
 
-  // 과거 착용 기록 매칭: 현재 체감 기온 기준 매칭 계산 (수동 슬라이더 조작 시 지연 반영)
+  // 과거 착용 기록 매칭: 현재 실제 기온 기준 매칭 계산 (수동 슬라이더 조작 시 지연 반영)
   const matchedRecalls = useMemo(() => {
     return findMatchingRecallLogs(
       outfitLogs,
@@ -962,7 +956,7 @@ export default function HomePage() {
                   Ondo Fit
                 </h1>
                 <p className="text-[13px] text-slate-600 mt-1">
-                  체감 온도 기반 맞춤 복장 추천
+                  기온 기반 맞춤 복장 추천
                 </p>
               </div>
             </div>

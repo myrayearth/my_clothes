@@ -25,11 +25,12 @@ export const DailyForecast: React.FC<DailyForecastProps> = React.memo(
             const isSelected = selectedDate === day.date;
             const dayNumber = day.date ? parseInt(day.date.split('-')[2], 10) : null;
 
-            const displayMax = day.apparentTempMax ?? day.tempMax;
-            const displayMin = day.apparentTempMin ?? day.tempMin;
+            const displayMax = day.tempMax;
+            const displayMin = day.tempMin;
+            const apparentMax = day.apparentTempMax ?? day.tempMax;
+            const apparentMin = day.apparentTempMin ?? day.tempMin;
             const isDiff =
-              (day.apparentTempMax !== undefined && day.apparentTempMax !== day.tempMax) ||
-              (day.apparentTempMin !== undefined && day.apparentTempMin !== day.tempMin);
+              apparentMax !== day.tempMax || apparentMin !== day.tempMin;
 
             return (
               <button
@@ -42,7 +43,7 @@ export const DailyForecast: React.FC<DailyForecastProps> = React.memo(
                     ? 'bg-brand-600 text-white border-brand-600 shadow-sm'
                     : 'bg-[#F8FAFC] border-slate-200/70 hover:bg-[#EEF2F7] text-slate-800 hover:border-slate-300'
                 }`}
-                title={`${day.dayName} 체감 ${displayMax}°/${displayMin}° (실제 기온 ${day.tempMax}°/${day.tempMin}°)`}
+                title={`${day.dayName} 기온 ${displayMax}°/${displayMin}° (체감 ${apparentMax}°/${apparentMin}°)`}
               >
                 {/* 요일 및 일자 */}
                 <div className="flex flex-col items-center tabular-nums">
@@ -84,7 +85,7 @@ export const DailyForecast: React.FC<DailyForecastProps> = React.memo(
                   {day.weatherLabel}
                 </div>
 
-                {/* 체감 최고/최저 기온 */}
+                {/* 실제 최고/최저 기온 */}
                 <div className="flex flex-col items-center gap-0.5 tabular-nums">
                   <div className="flex items-center justify-center gap-0.5 text-xs sm:text-[13px] font-bold leading-none">
                     <span className={isSelected ? 'text-white' : 'text-slate-900'}>
@@ -105,7 +106,7 @@ export const DailyForecast: React.FC<DailyForecastProps> = React.memo(
                         isSelected ? 'text-brand-100' : 'text-slate-500'
                       }`}
                     >
-                      기온 {day.tempMax}°/{day.tempMin}°
+                      체감 {apparentMax}°/{apparentMin}°
                     </span>
                   )}
                 </div>

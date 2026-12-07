@@ -139,7 +139,7 @@ export const TimeSlotTabs: React.FC<TimeSlotTabsProps> = React.memo(
                     <span className="text-slate-500 font-medium">({meta.sub})</span>
                   </div>
 
-                  {/* 날씨 아이콘 & 체감 기온 */}
+                  {/* 날씨 아이콘 & 실제 기온 */}
                   <div className="flex items-center justify-center gap-1.5 my-1.5 tabular-nums">
                     <WeatherIcon
                       weatherCode={item.weatherCode}
@@ -154,20 +154,17 @@ export const TimeSlotTabs: React.FC<TimeSlotTabsProps> = React.memo(
                       animated={false}
                       className="shrink-0"
                     />
-                    <div className="flex items-baseline gap-0.5">
-                      <span className="text-xs font-bold text-brand-600">체감</span>
-                      <span
-                        className="text-lg font-extrabold tracking-tight text-slate-900"
-                        title={`체감 ${displayApparent}°C`}
-                      >
-                        {displayApparent}°
-                      </span>
-                    </div>
+                    <span
+                      className="text-lg font-extrabold tracking-tight text-slate-900"
+                      title={`실제 기온 ${item.temperature}°C`}
+                    >
+                      {item.temperature}°
+                    </span>
                   </div>
 
-                  {/* 실제 기온 및 날씨 요약 */}
+                  {/* 체감 기온 및 날씨 요약 */}
                   <div className="text-[13px] font-medium text-slate-600 leading-tight tabular-nums">
-                    <span>기온 {item.temperature}°</span>
+                    <span>체감 {displayApparent}°</span>
                     <span className="hidden sm:inline mx-1 text-slate-300">·</span>
                     <span className="hidden sm:inline">{item.weatherLabel}</span>
                   </div>
@@ -220,7 +217,7 @@ export const TimeSlotTabs: React.FC<TimeSlotTabsProps> = React.memo(
                             ? 'bg-slate-900 text-white shadow-sm'
                             : 'bg-[#EEF2F7] text-slate-700 hover:text-slate-900 hover:bg-slate-200/80'
                         }`}
-                        title={`${meta.label} (${meta.sub}): 체감 ${displayApparent}°C (기온 ${item.temperature}°C)`}
+                        title={`${meta.label} (${meta.sub}): 기온 ${item.temperature}°C (체감 ${displayApparent}°C)`}
                       >
                         <WeatherIcon
                           weatherCode={item.weatherCode}
@@ -236,15 +233,8 @@ export const TimeSlotTabs: React.FC<TimeSlotTabsProps> = React.memo(
                           className="shrink-0"
                         />
                         <span className="font-semibold">{meta.label}</span>
-                        <span
-                          className={`text-xs font-bold ${
-                            isSelected ? 'text-brand-300' : 'text-brand-600'
-                          }`}
-                        >
-                          체감
-                        </span>
                         <span className="text-sm font-extrabold tracking-tight">
-                          {displayApparent}°
+                          {item.temperature}°
                         </span>
                       </button>
                     );

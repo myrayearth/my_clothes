@@ -42,7 +42,7 @@ interface OutfitSelectorProps {
 
 export const OutfitSelector: React.FC<OutfitSelectorProps> = React.memo(({
   temperature,
-  actualTemperature,
+  apparentTemperature,
   timeSlotLabel,
   selection,
   onChangeSelection,
@@ -486,11 +486,11 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = React.memo(({
                 {timeSlotLabel} 맞춤 복장 제안
               </h2>
               <span className="text-sm font-bold text-brand-700">
-                체감 {temperature}°C
+                기온 {temperature}°C
               </span>
-              {actualTemperature !== undefined && actualTemperature !== temperature && (
+              {apparentTemperature !== undefined && apparentTemperature !== temperature && (
                 <span className="text-[13px] font-medium text-slate-500">
-                  (실제 {actualTemperature}°C)
+                  (체감 {apparentTemperature}°C)
                 </span>
               )}
             </div>

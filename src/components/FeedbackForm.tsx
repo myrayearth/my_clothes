@@ -162,10 +162,12 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = React.memo(({
 
   const offsetInfo = getOffsetInfo(tempOffset);
 
-  // [새벽 02:00 롤오버 기준 D-day 일자 반영] 체감 기온 기준 우선 표기 (해외 도시는 현지 타임존 기준 우선)
+  // [새벽 02:00 롤오버 기준 D-day 일자 반영] 실제 기온 기준 표기 (해외 도시는 현지 타임존 기준 우선)
   const effectiveDay = effectiveDayNumber ?? getEffectiveDayNumber();
-  const effectiveTemp = typeof apparentTemp === 'number' && !isNaN(apparentTemp) ? apparentTemp : currentTemp;
-  const titleText = `오늘(${effectiveDay}일) 옷차림 체감 후기 (체감 ${effectiveTemp}°C)`;
+  const effectiveTemp = currentTemp;
+  const normalizedApparentTemp =
+    typeof apparentTemp === 'number' && !isNaN(apparentTemp) ? apparentTemp : currentTemp;
+  const titleText = `오늘(${effectiveDay}일) 옷차림 체감 후기 (기온 ${effectiveTemp}°C)`;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -183,7 +185,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = React.memo(({
         user_name: effectiveUserName,
         location_name: locationName,
         target_temp: effectiveTemp,
-        apparent_temp: apparentTemp ?? currentTemp,
+        apparent_temp: normalizedApparentTemp,
         time_slot: timeSlot,
         selected_outer: Array.isArray(currentOutfit.outer)
           ? currentOutfit.outer.filter((o) => o && o !== '없음').join(', ') || '없음'
