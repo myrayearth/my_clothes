@@ -92,7 +92,10 @@ function pruneStaleRemoteLocalLogs(
     });
 
     if (pruned) {
-      localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(nextLogs));
+      const serialized = JSON.stringify(nextLogs);
+      localStorage.setItem(LOCAL_LOGS_KEY, serialized);
+      cachedLocalLogsRaw = serialized;
+      cachedLocalLogsParsed = nextLogs.map((l) => migrateOutfitLog(l));
     }
   } catch (e) {
     console.warn('pruneStaleRemoteLocalLogs error:', e);
@@ -137,6 +140,20 @@ const LOCAL_LOGS_KEY = 'weather_outfit_logs_v3';
 const LOCAL_PROFILES_KEY = 'weather_outfit_profiles_v1';
 const ACTIVE_USER_KEY = 'weather_outfit_active_user';
 const ACTIVE_USER_ID_KEY = 'weather_outfit_active_user_id';
+
+const OUTFIT_LOG_SELECT_COLUMNS =
+  'id, created_at, user_name, location_name, target_temp, apparent_temp, time_slot, selected_outer, selected_top, selected_bottom, selected_items, score, condition, memo, gender, total_insulation_score';
+
+const TEMP_EVAL_SELECT_COLUMNS =
+  'id, created_at, user_id, user_name, location_name, target_temp, apparent_temp, time_slot, selected_outer, selected_top, selected_bottom, selected_items, score, condition, memo, gender, total_insulation_score';
+
+let cachedLocalLogsRaw: string | null = null;
+let cachedLocalLogsParsed: OutfitLog[] | null = null;
+
+function invalidateLocalLogsCache(): void {
+  cachedLocalLogsRaw = null;
+  cachedLocalLogsParsed = null;
+}
 
 const defaultSupabaseUrl = 'https://fnrbqceinbksdfasdqvp.supabase.co';
 const defaultSupabaseAnonKey =
@@ -326,6 +343,7 @@ function updateLocalProfileName(id: string, oldName: string, newName: string) {
         matchesLocalProfileLog(log, id, oldName) ? { ...log, user_name: newName } : log
       );
       localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(updatedLogs));
+      invalidateLocalLogsCache();
     }
   } catch (e) {
     console.warn('Failed to update local profile name:', e);
@@ -345,6 +363,7 @@ function deleteLocalProfile(id: string, name: string) {
       const logs: OutfitLog[] = JSON.parse(rawLogs);
       const filtered = logs.filter((log) => !matchesLocalProfileLog(log, id, name));
       localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(filtered));
+      invalidateLocalLogsCache();
     }
   } catch (e) {
     console.warn('Failed to delete local profile:', e);
@@ -567,11 +586,20 @@ function getLocalLogs(): OutfitLog[] {
   try {
     const raw = localStorage.getItem(LOCAL_LOGS_KEY);
     if (!raw) {
-      localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(DEFAULT_SEED_LOGS));
+      const serialized = JSON.stringify(DEFAULT_SEED_LOGS);
+      localStorage.setItem(LOCAL_LOGS_KEY, serialized);
+      cachedLocalLogsRaw = serialized;
+      cachedLocalLogsParsed = DEFAULT_SEED_LOGS;
       return DEFAULT_SEED_LOGS;
     }
+    if (cachedLocalLogsRaw === raw && cachedLocalLogsParsed) {
+      return cachedLocalLogsParsed;
+    }
     const parsed: OutfitLog[] = JSON.parse(raw);
-    return parsed.map((l) => migrateOutfitLog(l));
+    const migrated = parsed.map((l) => migrateOutfitLog(l));
+    cachedLocalLogsRaw = raw;
+    cachedLocalLogsParsed = migrated;
+    return migrated;
   } catch {
     return DEFAULT_SEED_LOGS;
   }
@@ -582,7 +610,10 @@ function saveLocalLog(newLog: OutfitLog): boolean {
   try {
     const existing = getLocalLogs().filter((l) => !newLog.id || l.id !== newLog.id);
     const updated = [newLog, ...existing];
-    localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(updated));
+    const serialized = JSON.stringify(updated);
+    localStorage.setItem(LOCAL_LOGS_KEY, serialized);
+    cachedLocalLogsRaw = serialized;
+    cachedLocalLogsParsed = updated.map((l) => migrateOutfitLog(l));
     return true;
   } catch (e) {
     console.error('Failed to save log to localStorage:', e);
@@ -611,6 +642,7 @@ export function removeLocalLog(id: string): boolean {
     const logs: OutfitLog[] = raw ? JSON.parse(raw) : DEFAULT_SEED_LOGS;
     const filtered = logs.filter((l) => l.id !== id);
     localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(filtered));
+    invalidateLocalLogsCache();
     return true;
   } catch (e) {
     console.warn('removeLocalLog error:', e);
@@ -651,7 +683,7 @@ export async function fetchAllOutfitLogs(
     try {
       const fetchPersonalLogs = () =>
         fetchPaginatedRows<OutfitLog>(async (from, to) => {
-          let query = client.from('outfit_logs').select('*');
+          let query = client.from('outfit_logs').select(OUTFIT_LOG_SELECT_COLUMNS);
           if (targetNames.length > 0) {
             query = query.in('user_name', targetNames);
           }
@@ -668,7 +700,7 @@ export async function fetchAllOutfitLogs(
       if (includeCommunityLogs) {
         const communityQuery = client
           .from('outfit_logs')
-          .select('*')
+          .select(OUTFIT_LOG_SELECT_COLUMNS)
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .limit(500);
@@ -800,7 +832,7 @@ export async function fetchRecallLogs(
       // 1단계: ±2.5°C 쿼리
       const { data, error } = await client
         .from('outfit_logs')
-        .select('*')
+        .select(OUTFIT_LOG_SELECT_COLUMNS)
         .in('user_name', targetNames)
         .gte('target_temp', targetTemp - 2.5)
         .lte('target_temp', targetTemp + 2.5)
@@ -824,7 +856,7 @@ export async function fetchRecallLogs(
         // 2단계 폴백: ±3.5°C 확장 쿼리
         const fallbackRes = await client
           .from('outfit_logs')
-          .select('*')
+          .select(OUTFIT_LOG_SELECT_COLUMNS)
           .in('user_name', targetNames)
           .gte('target_temp', targetTemp - 3.5)
           .lte('target_temp', targetTemp + 3.5)
@@ -1071,7 +1103,7 @@ export async function fetchTemperatureEvaluations(): Promise<{
     const paginated = await fetchPaginatedRows<TemperatureEvaluation>(async (from, to) => {
       const { data, error } = await client
         .from('temperature_evaluations')
-        .select('*')
+        .select(TEMP_EVAL_SELECT_COLUMNS)
         .order('created_at', { ascending: false })
         .order('id', { ascending: false })
         .range(from, to);
@@ -1210,6 +1242,7 @@ export async function updateTemperatureEvaluation(
               : l
           );
           localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(updatedLogs));
+          invalidateLocalLogsCache();
         }
       } catch (e) {
         console.warn('local storage update warning:', e);
@@ -1371,6 +1404,7 @@ export async function updateOutfitLog(
             : l
         );
         localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(updatedLogs));
+        invalidateLocalLogsCache();
       }
     } catch (e) {
       console.warn('local storage update warning:', e);

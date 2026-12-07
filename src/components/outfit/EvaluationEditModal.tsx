@@ -43,24 +43,24 @@ export const EvaluationEditModal: React.FC<EvaluationEditModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 animate-fade-in"
         onClick={onClose}
       >
         <div
-          className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 text-center space-y-3"
+          className="bg-white rounded-2xl shadow-dock border border-slate-200 max-w-sm w-full p-6 text-center space-y-3 animate-scale-in"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
             <AlertCircle className="w-6 h-6" />
           </div>
           <h3 className="text-base font-bold text-slate-900">관리자 전용 기능</h3>
-          <p className="text-xs text-slate-500 leading-relaxed">
+          <p className="text-[13px] text-slate-600 leading-relaxed">
             과거 착용 평가 데이터 수정은 관리자 계정으로 로그인한 경우에만 이용할 수 있습니다.
           </p>
           <button
             type="button"
             onClick={onClose}
-            className="w-full py-2 bg-slate-800 hover:bg-slate-900 text-white font-semibold text-xs rounded-xl transition-all"
+            className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-[13px] rounded-xl transition-colors duration-150 cursor-pointer"
           >
             확인
           </button>
@@ -330,25 +330,25 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50 animate-fade-in"
       onClick={handleRequestClose}
     >
       <div
-        className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200 text-slate-800"
+        className="bg-white rounded-2xl shadow-dock border border-slate-200 w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden animate-scale-in text-slate-800"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 모달 헤더 */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-slate-50/80">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 bg-blue-600 text-white rounded-xl">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-[#F8FAFC]">
+          <div className="flex items-center gap-2.5">
+            <div className="p-1.5 bg-brand-600 text-white rounded-xl">
               <Shirt className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">
+              <h3 className="text-base font-bold text-slate-900">
                 착용 평가 데이터 수정
               </h3>
-              <p className="text-xs text-slate-500">
-                {record.user_name} 님 • 기준 기온 {record.target_temp}°C ({record.time_slot})
+              <p className="text-[13px] text-slate-600 tabular-nums">
+                {record.user_name} 님 · 기준 기온 {record.target_temp}°C ({record.time_slot})
               </p>
             </div>
           </div>
@@ -356,7 +356,7 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
             type="button"
             onClick={handleRequestClose}
             disabled={isSubmitting}
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-xl transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+            className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 rounded-xl transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             title="닫기"
           >
             <X className="w-4 h-4" />
@@ -364,7 +364,7 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
         </div>
 
         {/* 폼 본문 */}
-        <form onSubmit={handleSubmit} className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 scrollbar-thin text-xs">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 scrollbar-thin text-[13px]">
           {errorMessage && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-rose-800 font-medium">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -447,7 +447,7 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
                     key={opt}
                     type="button"
                     onClick={() => handleOuterSelect(opt)}
-                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-all flex items-center gap-1 active:scale-95 ${getItemChipWarmthClasses(
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors duration-150 flex items-center gap-1 active:scale-95 ${getItemChipWarmthClasses(
                       opt,
                       'outer',
                       isSelected,
@@ -522,7 +522,7 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
                     key={opt}
                     type="button"
                     onClick={() => handleToggleTop(opt)}
-                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-all flex items-center gap-1 active:scale-95 ${getItemChipWarmthClasses(
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors duration-150 flex items-center gap-1 active:scale-95 ${getItemChipWarmthClasses(
                       opt,
                       'top',
                       isSelected,
@@ -597,7 +597,7 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
                     key={opt}
                     type="button"
                     onClick={() => handleToggleBottom(opt)}
-                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-all flex items-center gap-1 active:scale-95 ${getItemChipWarmthClasses(
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors duration-150 flex items-center gap-1 active:scale-95 ${getItemChipWarmthClasses(
                       opt,
                       'bottom',
                       isSelected,
@@ -674,7 +674,7 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
                     key={opt}
                     type="button"
                     onClick={() => handleToggleItem(opt)}
-                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-all flex items-center gap-1 active:scale-95 ${getItemChipWarmthClasses(
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors duration-150 flex items-center gap-1 active:scale-95 ${getItemChipWarmthClasses(
                       opt,
                       'items',
                       isSelected,
@@ -769,14 +769,14 @@ const EvaluationEditModalContent: React.FC<EvaluationEditModalContentProps> = ({
               type="button"
               onClick={handleRequestClose}
               disabled={isSubmitting}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition-all disabled:opacity-50"
+              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition-colors duration-150 disabled:opacity-50"
             >
               취소
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl flex items-center gap-1.5 shadow-xs transition-all disabled:opacity-50"
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl flex items-center gap-1.5 shadow-sm transition-colors duration-150 disabled:opacity-50"
             >
               {isSubmitting ? (
                 <>

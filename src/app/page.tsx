@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue } from 'react';
+import Image from 'next/image';
 import { ProcessedWeatherData, TargetTimeSlot, DailyForecastItem } from '@/types/weather';
 import { OutfitSelection } from '@/types/outfit';
 import { OutfitLog, UserCondition, UserProfile, UserGender } from '@/types/database';
 import { LocationInfo } from '@/types/location';
 import { fetchWeatherData } from '@/lib/weather';
 import { getOutfitRuleByTemperature } from '@/lib/outfit';
-import { calculateWeightedRecommendations } from '@/lib/recommendation';
+import { calculateWeightedRecommendations, CalculatedOutfitOptions } from '@/lib/recommendation';
 import {
   fetchAllOutfitLogs,
   saveActiveUser,
@@ -28,7 +29,7 @@ import { FeedbackForm } from '@/components/FeedbackForm';
 import { HistoryRecallCard } from '@/components/HistoryRecallCard';
 import { KakaoAuthBar } from '@/components/auth/KakaoAuthBar';
 
-import { Shirt, RefreshCw, AlertCircle, Users, Sliders } from 'lucide-react';
+import { RefreshCw, AlertCircle } from 'lucide-react';
 
 export type RecommendationMode = 'LIVE_MODE' | 'DAILY_FORECAST_MODE' | 'MANUAL_MODE';
 
@@ -157,13 +158,13 @@ export default function HomePage() {
     }
   }, []);
 
-  const handleGenderChange = (gender: UserGender) => {
+  const handleGenderChange = useCallback((gender: UserGender) => {
     setSelectedGender(gender);
     selectedGenderRef.current = gender;
     if (typeof window !== 'undefined') {
       localStorage.setItem('weather_outfit_user_gender', gender);
     }
-  };
+  }, []);
 
   // 과거 로그 데이터 로드 함수 (요청 순서 보장 및 커뮤니티 의견 포함 여부 반영)
   const loadLogs = useCallback(
@@ -306,7 +307,7 @@ export default function HomePage() {
 
   // 날씨 데이터 가져오기 함수 (도시 변경 정합성 및 비동기 응답 순서 보장)
   const loadWeather = useCallback(
-    async (loc: LocationInfo) => {
+    async (loc: LocationInfo, options?: { forceRefresh?: boolean }) => {
       const reqSeq = ++weatherRequestSeqRef.current;
       const coordsKey = `${loc.latitude.toFixed(4)},${loc.longitude.toFixed(4)}`;
       const isLocationChanged =
@@ -323,14 +324,11 @@ export default function HomePage() {
       setIsLoading(true);
       setError(null);
       try {
-        const data = await fetchWeatherData(loc.latitude, loc.longitude);
+        const data = await fetchWeatherData(loc.latitude, loc.longitude, options);
         if (reqSeq !== weatherRequestSeqRef.current) return;
 
         loadedCoordsKeyRef.current = coordsKey;
         lastBoundaryRefreshKeyRef.current = null;
-        weatherRef.current = data;
-        setWeather(data);
-        loadAggregatedData(data, outfitLogsRef.current);
 
         if (recommendationModeRef.current === 'DAILY_FORECAST_MODE') {
           const currentForecastDate = selectedForecastDateRef.current;
@@ -338,9 +336,7 @@ export default function HomePage() {
             ? data.dailyForecast.find((d) => d.date === currentForecastDate)
             : undefined;
 
-          if (matchedDay) {
-            recalculateForecastSelections(matchedDay, outfitLogsRef.current);
-          } else {
+          if (!matchedDay) {
             setRecommendationMode('LIVE_MODE');
             recommendationModeRef.current = 'LIVE_MODE';
             setSelectedForecastDate(null);
@@ -349,22 +345,17 @@ export default function HomePage() {
           }
         }
 
-        // 수동 점검 기본값도 현재 체감 기온(산출 불가 시 실제 기온)으로 초기 동기화
+        // 수동 점검 기본값도 현재 체감 기온(산출 불가 시 실제 기온)으로 동기화 (추천 계산은 아래 useEffect에서 단일 수행)
         const curApparent = data.currentApparentTemp;
         const curTemp = Math.round(data.currentTemp);
-        const curTarget = (typeof curApparent === 'number' && !isNaN(curApparent)) ? Math.round(curApparent) : curTemp;
+        const curTarget =
+          typeof curApparent === 'number' && !isNaN(curApparent)
+            ? Math.round(curApparent)
+            : curTemp;
+        manualTempRef.current = curTarget;
         setManualTemp(curTarget);
-        const rule = getOutfitRuleByTemperature(curTarget);
-        const rec = calculateWeightedRecommendations(
-          rule,
-          outfitLogsRef.current,
-          curTarget,
-          activeUserRef.current,
-          isAuthenticatedRef.current,
-          selectedGenderRef.current,
-          includeGuestDataRef.current
-        );
-        setManualSelection(rec.defaults);
+        weatherRef.current = data;
+        setWeather(data);
       } catch (err: unknown) {
         if (reqSeq !== weatherRequestSeqRef.current) return;
         console.error('날씨 데이터 로드 실패:', err);
@@ -389,7 +380,7 @@ export default function HomePage() {
         }
       }
     },
-    [loadAggregatedData, recalculateForecastSelections]
+    []
   );
 
   // 성별, 로그 데이터, 사용자 상태, 커뮤니티 의견 포함 여부 변경 시 추천 복장 즉시 재계산 (날씨 API 재호출 없음)
@@ -515,7 +506,7 @@ export default function HomePage() {
       try {
         const [profile, serverIsAdmin] = await Promise.all([
           syncKakaoUserProfile(sessionUser),
-          checkServerAdminStatus(),
+          checkServerAdminStatus(true),
         ]);
         if (!isMounted || authSeq !== authSessionSeqRef.current) return;
 
@@ -573,12 +564,12 @@ export default function HomePage() {
       }
     });
 
-    // 2. Auth 상태 변화 리스너 (로그인 완료, 로그아웃 등)
+    // 2. Auth 상태 변화 리스너 (초기 세션은 위 getSession() 1회만 처리해 중복 동기화 방지)
     const {
       data: { subscription },
     } = client.auth.onAuthStateChange(async (event, session) => {
-      if (!isMounted) return;
-      if ((event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'INITIAL_SESSION') && session?.user) {
+      if (!isMounted || event === 'INITIAL_SESSION') return;
+      if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && session?.user) {
         await syncAuthUser(session.user, event === 'USER_UPDATED');
       } else if (event === 'SIGNED_OUT') {
         await resetToGuestSession();
@@ -608,13 +599,17 @@ export default function HomePage() {
 
   const isInitialLocationLoadedRef = useRef(false);
 
-  // 초기 위치 설정 및 자동 Geolocation 감지 (컴포넌트 마운트 시 1회만 실행)
+  // 초기 위치 설정 및 논블로킹 Geolocation 감지 (서울 기본/저장 좌표를 즉시 먼저 로드)
   useEffect(() => {
     if (isInitialLocationLoadedRef.current) return;
     isInitialLocationLoadedRef.current = true;
 
     const saved = getSavedLocation();
     if (saved) {
+      locationRef.current = saved;
+      setLocation(saved);
+      void loadWeather(saved);
+
       if (
         saved.isCurrentLocation &&
         saved.name === '내 현재 위치' &&
@@ -634,20 +629,17 @@ export default function HomePage() {
             saveLocation(upgraded);
             locationRef.current = upgraded;
             setLocation(upgraded);
-            loadWeather(upgraded);
           })
           .catch(() => {
-            if (locSeq !== locationRequestSeqRef.current) return;
-            locationRef.current = saved;
-            setLocation(saved);
-            loadWeather(saved);
+            // 역지오코딩 실패 시 기존 좌표 날씨 유지
           });
-      } else {
-        locationRef.current = saved;
-        setLocation(saved);
-        loadWeather(saved);
       }
     } else {
+      // 첫 방문 시 기본 위치(서울) 날씨를 즉시 먼저 조회해 초기 화면 지연을 차단
+      locationRef.current = DEFAULT_LOCATION;
+      setLocation(DEFAULT_LOCATION);
+      void loadWeather(DEFAULT_LOCATION);
+
       const locSeq = ++locationRequestSeqRef.current;
       getCurrentLocation()
         .then((cur) => {
@@ -655,26 +647,30 @@ export default function HomePage() {
           saveLocation(cur);
           locationRef.current = cur;
           setLocation(cur);
-          loadWeather(cur);
+          void loadWeather(cur);
         })
         .catch((err: unknown) => {
           if (locSeq !== locationRequestSeqRef.current) return;
           const msg = err instanceof Error ? err.message : '알 수 없는 오류';
-          console.log('GPS 자동 감지 생략 (서울 기본 적용):', msg);
-          locationRef.current = DEFAULT_LOCATION;
-          setLocation(DEFAULT_LOCATION);
-          loadWeather(DEFAULT_LOCATION);
+          console.log('GPS 자동 감지 생략 (서울 기본 유지):', msg);
         });
     }
   }, [loadWeather]);
 
   // 위치 변경 핸들러 (진행 중인 초기 GPS/역지오코딩 콜백 즉시 무효화)
-  const handleLocationChange = (newLoc: LocationInfo) => {
+  const handleLocationChange = useCallback(
+    (newLoc: LocationInfo) => {
+      locationRequestSeqRef.current += 1;
+      locationRef.current = newLoc;
+      setLocation(newLoc);
+      void loadWeather(newLoc);
+    },
+    [loadWeather]
+  );
+
+  const handleLocationIntentStart = useCallback(() => {
     locationRequestSeqRef.current += 1;
-    locationRef.current = newLoc;
-    setLocation(newLoc);
-    loadWeather(newLoc);
-  };
+  }, []);
 
   // 도시 현지 시각 경계(02:00 롤오버 날짜, 06:00/19:00 주야, 정각 시간대) 전환 시 자동 갱신
   const checkTimeBoundaryAndRefresh = useCallback(() => {
@@ -728,22 +724,63 @@ export default function HomePage() {
   }, [checkTimeBoundaryAndRefresh]);
 
   // 모드별 복장 선택 변경 핸들러
-  const handleCurrentOutfitChange = (newSelection: OutfitSelection) => {
-    if (recommendationMode === 'MANUAL_MODE') {
-      setManualSelection(newSelection);
-    } else if (recommendationMode === 'DAILY_FORECAST_MODE') {
-      const slot = selectedSlot === 'current' ? '13:00' : selectedSlot;
-      setForecastSelections((prev) => ({
-        ...prev,
-        [slot]: newSelection,
-      }));
-    } else {
-      setOutfitSelections((prev) => ({
-        ...prev,
-        [selectedSlot]: newSelection,
-      }));
-    }
-  };
+  const handleCurrentOutfitChange = useCallback(
+    (newSelection: OutfitSelection) => {
+      if (recommendationMode === 'MANUAL_MODE') {
+        setManualSelection(newSelection);
+      } else if (recommendationMode === 'DAILY_FORECAST_MODE') {
+        const slot = selectedSlot === 'current' ? '13:00' : selectedSlot;
+        setForecastSelections((prev) => ({
+          ...prev,
+          [slot]: newSelection,
+        }));
+      } else {
+        setOutfitSelections((prev) => ({
+          ...prev,
+          [selectedSlot]: newSelection,
+        }));
+      }
+    },
+    [recommendationMode, selectedSlot]
+  );
+
+  const handleToggleWeatherMode = useCallback(
+    (mode: 'live' | 'manual') => {
+      if (mode === 'manual') {
+        handleSwitchManual();
+      } else {
+        handleSwitchLive('current');
+      }
+    },
+    [handleSwitchLive, handleSwitchManual]
+  );
+
+  const handleSelectCurrentWeather = useCallback(() => {
+    handleSwitchLive('current');
+  }, [handleSwitchLive]);
+
+  const handleSelectLiveSlot = useCallback((slot: TargetTimeSlot) => {
+    setSelectedSlot(slot);
+    setRecommendationMode('LIVE_MODE');
+    recommendationModeRef.current = 'LIVE_MODE';
+    setSelectedForecastDate(null);
+    selectedForecastDateRef.current = null;
+  }, []);
+
+  const handleRefresh = useCallback(() => {
+    void loadWeather(locationRef.current, { forceRefresh: true });
+    void loadLogs();
+  }, [loadWeather, loadLogs]);
+
+  const handleAuthSignOut = useCallback(() => {
+    void resetToGuestSession();
+  }, [resetToGuestSession]);
+
+  const handleLogsRefresh = useCallback(() => {
+    void loadLogs();
+  }, [loadLogs]);
+
+  const handleKakaoLoginClick = useCallback(() => signInWithKakao(), []);
 
   // 모드별 활성화된 기준 기온(체감 우선), 실제 기온, 시간대 라벨, 코디 선택 계산
   const effectiveData = useMemo(() => {
@@ -814,61 +851,131 @@ export default function HomePage() {
     outfitSelections,
   ]);
 
-  // 과거 착용 기록 매칭: 현재 체감 기온 기준 매칭 계산
+  const deferredTargetTemp = useDeferredValue(effectiveData.targetTemp);
+
+  // 현재 활성 온도 기준 추천 옵션 메모이제이션 (OutfitSelector 중복 계산 방지)
+  const activeRecommendation = useMemo<CalculatedOutfitOptions | undefined>(() => {
+    if (!weather) return undefined;
+    const targetTemp = effectiveData.targetTemp;
+    const rule = getOutfitRuleByTemperature(targetTemp);
+    return calculateWeightedRecommendations(
+      rule,
+      outfitLogs,
+      targetTemp,
+      activeUser,
+      isAuthenticated,
+      selectedGender,
+      includeGuestData
+    );
+  }, [
+    weather,
+    effectiveData.targetTemp,
+    outfitLogs,
+    activeUser,
+    isAuthenticated,
+    selectedGender,
+    includeGuestData,
+  ]);
+
+  // 주간 예보 시간대 슬롯 맵 메모이제이션
+  const forecastTimeSlots = useMemo(() => {
+    if (!selectedForecastItem) return null;
+    const midActual = Math.round((selectedForecastItem.tempMin + selectedForecastItem.tempMax) / 2);
+    const midApparent = Math.round(
+      ((selectedForecastItem.apparentTempMin ?? selectedForecastItem.tempMin) +
+        (selectedForecastItem.apparentTempMax ?? selectedForecastItem.tempMax)) /
+        2
+    );
+    return {
+      current: {
+        slot: 'current' as const,
+        timeString: '13:00',
+        temperature: selectedForecastItem.tempMax,
+        apparentTemperature: selectedForecastItem.apparentTempMax ?? selectedForecastItem.tempMax,
+        weatherCode: selectedForecastItem.weatherCode,
+        weatherLabel: selectedForecastItem.weatherLabel,
+      },
+      '08:00': {
+        slot: '08:00' as const,
+        timeString: '08:00',
+        temperature: selectedForecastItem.tempMin,
+        apparentTemperature: selectedForecastItem.apparentTempMin ?? selectedForecastItem.tempMin,
+        weatherCode: selectedForecastItem.weatherCode,
+        weatherLabel: selectedForecastItem.weatherLabel,
+      },
+      '13:00': {
+        slot: '13:00' as const,
+        timeString: '13:00',
+        temperature: selectedForecastItem.tempMax,
+        apparentTemperature: selectedForecastItem.apparentTempMax ?? selectedForecastItem.tempMax,
+        weatherCode: selectedForecastItem.weatherCode,
+        weatherLabel: selectedForecastItem.weatherLabel,
+      },
+      '19:00': {
+        slot: '19:00' as const,
+        timeString: '19:00',
+        temperature: midActual,
+        apparentTemperature: midApparent,
+        weatherCode: selectedForecastItem.weatherCode,
+        weatherLabel: selectedForecastItem.weatherLabel,
+      },
+    };
+  }, [selectedForecastItem]);
+
+  // 과거 착용 기록 매칭: 현재 체감 기온 기준 매칭 계산 (수동 슬라이더 조작 시 지연 반영)
   const matchedRecalls = useMemo(() => {
     return findMatchingRecallLogs(
       outfitLogs,
-      effectiveData.targetTemp,
+      deferredTargetTemp,
       userCondition,
       activeUser
     );
-  }, [outfitLogs, effectiveData.targetTemp, userCondition, activeUser]);
+  }, [outfitLogs, deferredTargetTemp, userCondition, activeUser]);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* 1. 상단 날씨 개요 섹션: 내 위치(도시 검색)은 '주간 날씨(DailyForecast)'를 만날 때까지만 상단 sticky 고정을 유지하고 스크롤되어 해제됨 */}
+    <div className="min-h-screen bg-[#F4F6FA] flex flex-col">
+      {/* 1. 상단 위치 탐색 바 및 서비스 마스트헤드 */}
       <section className="w-full">
         <LocationBar
           currentLocation={location}
           onLocationChange={handleLocationChange}
           isLoadingWeather={isLoading}
-          onLocationIntentStart={() => {
-            locationRequestSeqRef.current += 1;
-          }}
+          onLocationIntentStart={handleLocationIntentStart}
         />
 
-        <div className="max-w-2xl w-full mx-auto px-4 pt-4 space-y-5">
-          {/* 서비스 타이틀, 성별 선택, 카카오 인증 바 & 새로고침 */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <div className="w-9 h-9 rounded-xl overflow-hidden shadow-xs border border-slate-200/80 bg-white flex items-center justify-center shrink-0">
-                <img src="/logo.png" alt="Ondo Fit" className="w-full h-full object-cover" />
+        <div className="max-w-2xl w-full mx-auto px-4 pt-5 space-y-5">
+          {/* 서비스 마스트헤드, 성별 세그먼트, 카카오 인증 바 & 새로고침 */}
+          <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl overflow-hidden shadow-card border border-slate-200/90 bg-white flex items-center justify-center shrink-0">
+                <Image
+                  src="/logo.png"
+                  alt="Ondo Fit"
+                  width={36}
+                  height={36}
+                  priority
+                  className="w-full h-full object-cover"
+                />
               </div>
               <div>
-                <div className="flex items-center gap-1.5">
-                  <h1 className="text-lg font-bold text-slate-900 leading-tight">
-                    Ondo Fit
-                  </h1>
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-brand-50 text-brand-700 border border-brand-200">
-                    v0.41.1
-                  </span>
-                </div>
-                {/* 요구사항: 제목 부제 '체감 온도 기반 맞춤 복장 추천' */}
-                <p className="text-xs text-slate-500">
+                <h1 className="text-xl font-extrabold tracking-[-0.03em] text-slate-900 leading-none">
+                  Ondo Fit
+                </h1>
+                <p className="text-[13px] text-slate-600 mt-1">
                   체감 온도 기반 맞춤 복장 추천
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 self-end sm:self-center flex-wrap justify-end">
-              {/* 요구사항: 남성 / 여성 성별 선택 토글 */}
-              <div className="flex items-center bg-slate-200/80 p-0.5 rounded-xl border border-slate-300/80 shadow-2xs">
+              {/* 남성 / 여성 성별 세그먼트 토글 */}
+              <div className="flex items-center bg-[#EEF2F7] p-0.5 rounded-xl border border-slate-200/80">
                 <button
                   type="button"
                   onClick={() => handleGenderChange('male')}
-                  className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all active:scale-95 touch-manipulation ${
+                  className={`px-3 py-1.5 text-[13px] font-bold rounded-lg transition-colors duration-150 ease-out active:scale-95 touch-manipulation cursor-pointer ${
                     selectedGender === 'male'
-                      ? 'bg-brand-600 text-white shadow-xs'
+                      ? 'bg-brand-600 text-white shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                   title="남성 전용 추천 (여성 전용 복장 제외)"
@@ -878,9 +985,9 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => handleGenderChange('female')}
-                  className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all active:scale-95 touch-manipulation ${
+                  className={`px-3 py-1.5 text-[13px] font-bold rounded-lg transition-colors duration-150 ease-out active:scale-95 touch-manipulation cursor-pointer ${
                     selectedGender === 'female'
-                      ? 'bg-rose-500 text-white shadow-xs'
+                      ? 'bg-rose-500 text-white shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                   title="여성 추천 (모든 복장 허용)"
@@ -889,29 +996,25 @@ export default function HomePage() {
                 </button>
               </div>
 
-              {/* 카카오 로그인 / 프로필 바 (단일화된 사용자 인증) */}
               <KakaoAuthBar
                 currentProfile={authProfile}
                 isAuthenticated={isAuthenticated}
                 isAdmin={isAdmin}
-                onAuthChange={() => {
-                  void resetToGuestSession();
-                }}
+                onAuthChange={handleAuthSignOut}
               />
 
               <button
-                onClick={() => {
-                  loadWeather(location);
-                  loadLogs();
-                }}
+                type="button"
+                onClick={handleRefresh}
                 disabled={isLoading}
-                className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-200/60 rounded-xl transition-all disabled:opacity-50"
+                className="p-2 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200/90 rounded-xl shadow-card transition-colors duration-150 disabled:opacity-50 cursor-pointer"
                 title="날씨 및 기록 새로고침"
+                aria-label="날씨 및 기록 새로고침"
               >
                 <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
               </button>
             </div>
-          </div>
+          </header>
 
           {/* 에러 상태 안내 */}
           {error && (
@@ -919,10 +1022,11 @@ export default function HomePage() {
               <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
               <div>
                 <p className="font-semibold">날씨 정보를 가져오지 못했습니다.</p>
-                <p className="text-xs text-rose-600 mt-0.5">{error}</p>
+                <p className="text-[13px] text-rose-700 mt-0.5">{error}</p>
                 <button
-                  onClick={() => loadWeather(location)}
-                  className="mt-2 text-xs font-semibold text-rose-700 underline underline-offset-2"
+                  type="button"
+                  onClick={() => void loadWeather(location, { forceRefresh: true })}
+                  className="mt-2 text-[13px] font-semibold text-rose-700 underline underline-offset-2 cursor-pointer"
                 >
                   다시 시도하기
                 </button>
@@ -930,7 +1034,7 @@ export default function HomePage() {
             </div>
           )}
 
-          {/* 2. 상단 단일 통합 날씨 카드 (초기 로딩 중에도 스켈레톤 표시) */}
+          {/* 2. 상단 단일 통합 날씨 카드 */}
           {weather ? (
             <WeatherOverview
               weather={weather}
@@ -938,28 +1042,22 @@ export default function HomePage() {
               selectedSlot={selectedSlot}
               isActive={recommendationMode === 'LIVE_MODE' && selectedSlot === 'current'}
               isReturnMode={recommendationMode !== 'LIVE_MODE' || selectedSlot !== 'current'}
-              onSelectCurrent={() => handleSwitchLive('current')}
+              onSelectCurrent={handleSelectCurrentWeather}
               isManual={recommendationMode === 'MANUAL_MODE'}
               manualTemp={manualTemp}
               onManualTempChange={handleManualTempChange}
-              onToggleMode={(mode) => {
-                if (mode === 'manual') {
-                  handleSwitchManual();
-                } else {
-                  handleSwitchLive('current');
-                }
-              }}
+              onToggleMode={handleToggleWeatherMode}
             />
           ) : isLoading ? (
-            <div className="w-full bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs animate-pulse space-y-4">
+            <div className="w-full bg-white rounded-2xl p-6 border border-slate-200/90 shadow-card animate-pulse space-y-4">
               <div className="flex items-center justify-between">
                 <div className="h-5 bg-slate-200 rounded w-24" />
                 <div className="h-7 bg-slate-200 rounded-xl w-32" />
               </div>
               <div className="flex items-center justify-between">
                 <div className="space-y-2">
-                  <div className="h-11 bg-slate-200 rounded w-28" />
-                  <div className="h-4 bg-slate-200 rounded w-20" />
+                  <div className="h-12 bg-slate-200 rounded w-28" />
+                  <div className="h-4 bg-slate-200 rounded w-24" />
                 </div>
                 <div className="w-16 h-16 bg-slate-200 rounded-2xl" />
               </div>
@@ -969,16 +1067,16 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* 2. 메인 플로우 컨테이너: '주간 날씨(DailyForecast)'부터 시작 */}
-      <main className="flex-1 max-w-2xl w-full mx-auto px-4 pt-5 pb-5 flex flex-col gap-5">
+      {/* 2. 메인 플로우 컨테이너 */}
+      <main className="flex-1 max-w-2xl w-full mx-auto px-4 pt-5 pb-8 flex flex-col gap-5">
         {isLoading && !weather && (
-          <div className="space-y-4 animate-pulse">
-            <div className="grid grid-cols-6 gap-2 bg-white p-3 rounded-2xl border border-slate-200/80">
+          <div className="space-y-5 animate-pulse">
+            <div className="grid grid-cols-6 gap-2 bg-white p-3 rounded-2xl border border-slate-200/90 shadow-card">
               {Array.from({ length: 6 }).map((_, idx) => (
                 <div key={idx} className="h-24 bg-slate-100 rounded-xl" />
               ))}
             </div>
-            <div className="bg-white p-4 rounded-2xl border border-slate-200/80 space-y-3">
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-card space-y-3">
               <div className="h-4 bg-slate-200 rounded w-40" />
               <div className="grid grid-cols-4 gap-2">
                 {Array.from({ length: 4 }).map((_, idx) => (
@@ -986,14 +1084,14 @@ export default function HomePage() {
                 ))}
               </div>
             </div>
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 space-y-3">
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-card space-y-3">
               <div className="h-4 bg-slate-200 rounded w-48" />
               <div className="h-6 bg-slate-100 rounded-full w-full" />
             </div>
           </div>
         )}
 
-        {/* 3. 주간 예보 (내일부터 6일간 D+1 ~ D+6, 타이틀 없이 현재 날씨 바로 아래 일체화 가로 스크롤 카드) */}
+        {/* 3. 주간 예보 */}
         {weather && (
           <DailyForecast
             forecasts={weather.dailyForecast}
@@ -1001,65 +1099,25 @@ export default function HomePage() {
             onSelectDate={handleSelectForecastDate}
           />
         )}
-        {/* 4. 시간대별 탭 (기본 넉넉한 뷰 / 스크롤 시 초슬림 1줄 sticky top-0 z-40 고정) */}
+
+        {/* 4. 시간대별 탭 */}
         {weather && (
-          recommendationMode === 'MANUAL_MODE' ? null : recommendationMode === 'DAILY_FORECAST_MODE' && selectedForecastItem ? (
+          recommendationMode === 'MANUAL_MODE' ? null : recommendationMode === 'DAILY_FORECAST_MODE' &&
+            selectedForecastItem &&
+            forecastTimeSlots ? (
             <TimeSlotTabs
-              timeSlots={{
-                'current': {
-                  slot: 'current',
-                  timeString: '13:00',
-                  temperature: selectedForecastItem.tempMax,
-                  apparentTemperature: selectedForecastItem.apparentTempMax ?? selectedForecastItem.tempMax,
-                  weatherCode: selectedForecastItem.weatherCode,
-                  weatherLabel: selectedForecastItem.weatherLabel,
-                },
-                '08:00': {
-                  slot: '08:00',
-                  timeString: '08:00',
-                  temperature: selectedForecastItem.tempMin,
-                  apparentTemperature: selectedForecastItem.apparentTempMin ?? selectedForecastItem.tempMin,
-                  weatherCode: selectedForecastItem.weatherCode,
-                  weatherLabel: selectedForecastItem.weatherLabel,
-                },
-                '13:00': {
-                  slot: '13:00',
-                  timeString: '13:00',
-                  temperature: selectedForecastItem.tempMax,
-                  apparentTemperature: selectedForecastItem.apparentTempMax ?? selectedForecastItem.tempMax,
-                  weatherCode: selectedForecastItem.weatherCode,
-                  weatherLabel: selectedForecastItem.weatherLabel,
-                },
-                '19:00': {
-                  slot: '19:00',
-                  timeString: '19:00',
-                  temperature: Math.round((selectedForecastItem.tempMin + selectedForecastItem.tempMax) / 2),
-                  apparentTemperature: Math.round(
-                    ((selectedForecastItem.apparentTempMin ?? selectedForecastItem.tempMin) +
-                      (selectedForecastItem.apparentTempMax ?? selectedForecastItem.tempMax)) /
-                      2
-                  ),
-                  weatherCode: selectedForecastItem.weatherCode,
-                  weatherLabel: selectedForecastItem.weatherLabel,
-                },
-              }}
+              timeSlots={forecastTimeSlots}
               selectedSlot={selectedSlot === 'current' ? '13:00' : selectedSlot}
-              onSelectSlot={(slot) => setSelectedSlot(slot)}
-              title={`${selectedForecastItem.dayName} 시간대별 날씨 및 추천 옷차림`}
+              onSelectSlot={setSelectedSlot}
+              title={`${selectedForecastItem.dayName} 시간대별 날씨`}
               visibleSlots={['08:00', '13:00', '19:00']}
             />
           ) : (
             <TimeSlotTabs
               timeSlots={weather.timeSlots}
               selectedSlot={selectedSlot}
-              onSelectSlot={(slot) => {
-                setSelectedSlot(slot);
-                setRecommendationMode('LIVE_MODE');
-                recommendationModeRef.current = 'LIVE_MODE';
-                setSelectedForecastDate(null);
-                selectedForecastDateRef.current = null;
-              }}
-              title="시간대별 날씨 및 추천 옷차림"
+              onSelectSlot={handleSelectLiveSlot}
+              title="시간대별 날씨"
               visibleSlots={['current', '08:00', '13:00', '19:00']}
               currentIsDay={weather.currentIsDay}
             />
@@ -1073,10 +1131,6 @@ export default function HomePage() {
             actualTemperature={effectiveData.temperature}
             apparentTemperature={effectiveData.apparentTemperature}
             selection={effectiveData.selection}
-            allLogs={outfitLogs}
-            currentUser={activeUser}
-            isLoggedIn={isAuthenticated}
-            gender={selectedGender}
             isManual={recommendationMode === 'MANUAL_MODE'}
           />
         )}
@@ -1088,13 +1142,11 @@ export default function HomePage() {
             onApplyOutfit={handleCurrentOutfitChange}
             currentUserName={activeUser}
             isAdmin={isAdmin}
-            onLogDeleted={() => {
-              void loadLogs();
-            }}
+            onLogDeleted={handleLogsRefresh}
           />
         )}
 
-        {/* 6. 복장 추천 및 칩 커스터마이징 컴포넌트 */}
+        {/* 7. 복장 추천 및 칩 커스터마이징 컴포넌트 */}
         {weather && (
           <OutfitSelector
             temperature={effectiveData.targetTemp}
@@ -1109,10 +1161,11 @@ export default function HomePage() {
             gender={selectedGender}
             includeGuestData={includeGuestData}
             onToggleIncludeGuestData={handleToggleIncludeGuestData}
+            precomputedRecommendation={activeRecommendation}
           />
         )}
 
-        {/* 7. 오늘의 복장 체감 평가 & 피드백 폼 (미래 날짜 D+1 ~ D+6 예보 조회 시 숨김) */}
+        {/* 8. 오늘의 복장 체감 평가 & 피드백 폼 */}
         {weather && recommendationMode !== 'DAILY_FORECAST_MODE' && (
           <FeedbackForm
             userName={isAuthenticated && authProfile ? authProfile.name : '게스트'}
@@ -1123,12 +1176,10 @@ export default function HomePage() {
             timeSlot={effectiveData.slotKey}
             locationName={location.name}
             currentOutfit={effectiveData.selection}
-            onLogSaved={() => {
-              void loadLogs();
-            }}
+            onLogSaved={handleLogsRefresh}
             userCondition={userCondition}
             onChangeUserCondition={setUserCondition}
-            onKakaoLogin={() => signInWithKakao()}
+            onKakaoLogin={handleKakaoLoginClick}
             gender={selectedGender}
             effectiveDayNumber={weather.effectiveDayNumber}
           />
@@ -1136,9 +1187,19 @@ export default function HomePage() {
       </main>
 
       {/* 푸터 */}
-      <footer className="py-6 text-center text-xs text-slate-400 border-t border-slate-200/60 mt-10">
-        <p>Weather data provided by <a href="https://open-meteo.com/" target="_blank" rel="noreferrer" className="underline hover:text-slate-600">Open-Meteo</a> (Free & Keyless)</p>
-        <p className="mt-1">Ondo Fit • Next.js 14 App Router • Tailwind CSS • Supabase PostgreSQL • <strong>v0.41.1</strong></p>
+      <footer className="py-6 text-center text-[13px] text-slate-500 border-t border-slate-200/80 mt-6">
+        <p>
+          Weather data provided by{' '}
+          <a
+            href="https://open-meteo.com/"
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2 hover:text-slate-800"
+          >
+            Open-Meteo
+          </a>
+        </p>
+        <p className="mt-1">Ondo Fit · v0.41.1</p>
       </footer>
     </div>
   );

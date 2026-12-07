@@ -4,6 +4,8 @@ import { UserProfile } from '@/types/database';
 
 export const ADMIN_EMAIL = 'ray0412@kakao.com';
 
+const PROFILE_SELECT_COLUMNS = 'id, name, created_at, avatar_url, email, role';
+
 export interface AuthSessionState {
   isAuthenticated: boolean;
   isAdmin: boolean;
@@ -19,14 +21,16 @@ export interface AuthSessionState {
 /**
  * 서버 Security Definer RPC `is_admin` 기반 관리자 권한 단일 조회 (fail-closed)
  */
-export async function checkServerAdminStatus(): Promise<boolean> {
+export async function checkServerAdminStatus(hasVerifiedSession: boolean = false): Promise<boolean> {
   const client = supabase;
   if (!client) return false;
 
   try {
-    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-    if (sessionErr || !sessionData.session?.user) {
-      return false;
+    if (!hasVerifiedSession) {
+      const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+      if (sessionErr || !sessionData.session?.user) {
+        return false;
+      }
     }
 
     const { data: rpcResult, error: rpcErr } = await client.rpc('is_admin');
@@ -135,7 +139,7 @@ export async function verifyAdminAccess(): Promise<{
     const authUser = sessionData.session.user;
 
     const [{ data: profileData }, { data: rpcResult, error: rpcErr }] = await Promise.all([
-      client.from('profiles').select('*').eq('id', authUser.id).maybeSingle(),
+      client.from('profiles').select(PROFILE_SELECT_COLUMNS).eq('id', authUser.id).maybeSingle(),
       client.rpc('is_admin'),
     ]);
 
@@ -222,7 +226,7 @@ export async function syncKakaoUserProfile(user: User): Promise<UserProfile> {
   // 1. 본인 user.id 기준으로 기존 profiles 조회
   const { data: existingById, error: existingByIdError } = await client
     .from('profiles')
-    .select('*')
+    .select(PROFILE_SELECT_COLUMNS)
     .eq('id', user.id)
     .maybeSingle();
 
@@ -279,7 +283,7 @@ export async function syncKakaoUserProfile(user: User): Promise<UserProfile> {
   if (error?.code === '23505') {
     const { data: raceProfile, error: raceError } = await client
       .from('profiles')
-      .select('*')
+      .select(PROFILE_SELECT_COLUMNS)
       .eq('id', user.id)
       .maybeSingle();
 

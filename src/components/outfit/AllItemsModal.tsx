@@ -145,19 +145,27 @@ export const AllItemsModal: React.FC<AllItemsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh] animate-in zoom-in-95 duration-150">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 animate-fade-in"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white w-full max-w-lg rounded-2xl shadow-dock border border-slate-200 overflow-hidden flex flex-col max-h-[85vh] animate-scale-in"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* 모달 헤더 */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="p-1.5 bg-blue-100 text-blue-700 rounded-lg">
+          <div className="flex items-center gap-2.5">
+            <span className="p-1.5 bg-brand-50 text-brand-600 rounded-lg">
               <Shirt className="w-4 h-4" />
             </span>
             <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              <h3 className="text-base font-bold text-slate-900">
                 {categoryTitle} 전체 목록
               </h3>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[13px] text-slate-600">
                 계절별 탭에서 원하는 복장을 선택하세요 ({isSingleSelect ? '단일 선택' : '다중 선택'})
               </p>
             </div>
@@ -165,94 +173,91 @@ export const AllItemsModal: React.FC<AllItemsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 transition-all cursor-pointer"
+            className="p-1.5 text-slate-500 hover:text-slate-800 rounded-xl hover:bg-slate-100 transition-colors duration-150 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* 상단 계절별 탭 (Outer: 봄·가을 / 겨울 2개, Top/Bottom/Item: 여름 / 봄·가을 / 겨울 3개) */}
-        <div className="px-4 sm:px-5 pt-3 pb-2 border-b border-slate-100 bg-slate-50/70">
+        {/* 상단 계절별 탭 */}
+        <div className="px-4 sm:px-5 pt-3 pb-2.5 border-b border-slate-100 bg-[#F8FAFC]">
           <div
-            className={`grid gap-1.5 bg-slate-200/80 p-1 rounded-2xl ${
+            className={`grid gap-1.5 bg-[#EEF2F7] p-1 rounded-xl tabular-nums ${
               category === 'outer' ? 'grid-cols-2' : 'grid-cols-3'
             }`}
           >
-            {/* 외투가 아닐 때만 [여름] 탭 노출 */}
             {category !== 'outer' && (
               <button
                 type="button"
                 onClick={() => setActiveTab('summer')}
-                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 touch-manipulation cursor-pointer ${
+                className={`py-2 px-3 rounded-lg text-[13px] font-bold transition-colors duration-150 flex items-center justify-center gap-1.5 touch-manipulation cursor-pointer ${
                   activeTab === 'summer'
-                    ? 'bg-white text-orange-600 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+                    ? 'bg-white text-orange-600 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
                 }`}
               >
                 <Sun className="w-3.5 h-3.5 text-orange-500" />
                 <span>여름</span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
+                  className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${
                     activeTab === 'summer'
                       ? 'bg-orange-50 text-orange-600'
-                      : 'bg-slate-300/80 text-slate-600'
+                      : 'bg-slate-200/80 text-slate-600'
                   }`}
                 >
                   {tabStats.summer.total}
-                  {tabStats.summer.selected > 0 && ` • ${tabStats.summer.selected}`}
+                  {tabStats.summer.selected > 0 && ` · ${tabStats.summer.selected}`}
                 </span>
               </button>
             )}
 
-            {/* [봄·가을] 탭 */}
             <button
               type="button"
               onClick={() => setActiveTab('spring_autumn')}
-              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 touch-manipulation cursor-pointer ${
+              className={`py-2 px-3 rounded-lg text-[13px] font-bold transition-colors duration-150 flex items-center justify-center gap-1.5 touch-manipulation cursor-pointer ${
                 category === 'outer' ? 'col-span-1' : ''
               } ${
                 activeTab === 'spring_autumn'
-                  ? 'bg-white text-blue-600 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+                  ? 'bg-white text-brand-600 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <CloudSun className="w-3.5 h-3.5 text-blue-500" />
+              <CloudSun className="w-3.5 h-3.5 text-brand-500" />
               <span>봄·가을</span>
               <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
+                className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${
                   activeTab === 'spring_autumn'
-                    ? 'bg-blue-50 text-blue-600'
-                    : 'bg-slate-300/80 text-slate-600'
+                    ? 'bg-brand-50 text-brand-600'
+                    : 'bg-slate-200/80 text-slate-600'
                 }`}
               >
                 {tabStats.spring_autumn.total}
-                {tabStats.spring_autumn.selected > 0 && ` • ${tabStats.spring_autumn.selected}`}
+                {tabStats.spring_autumn.selected > 0 && ` · ${tabStats.spring_autumn.selected}`}
               </span>
             </button>
 
-            {/* [겨울] 탭 */}
             <button
               type="button"
               onClick={() => setActiveTab('winter')}
-              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 touch-manipulation cursor-pointer ${
+              className={`py-2 px-3 rounded-lg text-[13px] font-bold transition-colors duration-150 flex items-center justify-center gap-1.5 touch-manipulation cursor-pointer ${
                 category === 'outer' ? 'col-span-1' : ''
               } ${
                 activeTab === 'winter'
-                  ? 'bg-white text-brand-600 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+                  ? 'bg-white text-brand-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <Snowflake className="w-3.5 h-3.5 text-brand-500" />
+              <Snowflake className="w-3.5 h-3.5 text-brand-600" />
               <span>겨울</span>
               <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
+                className={`text-xs px-1.5 py-0.2 rounded-full font-semibold ${
                   activeTab === 'winter'
-                    ? 'bg-brand-50 text-brand-600'
-                    : 'bg-slate-300/80 text-slate-600'
+                    ? 'bg-brand-50 text-brand-700'
+                    : 'bg-slate-200/80 text-slate-600'
                 }`}
               >
                 {tabStats.winter.total}
-                {tabStats.winter.selected > 0 && ` • ${tabStats.winter.selected}`}
+                {tabStats.winter.selected > 0 && ` · ${tabStats.winter.selected}`}
               </span>
             </button>
           </div>
@@ -260,7 +265,7 @@ export const AllItemsModal: React.FC<AllItemsModalProps> = ({
 
         {/* 아이템 목록 그리드 */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1 scrollbar-thin">
-          <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+          <div className="flex items-center justify-between text-[13px] text-slate-600 font-medium tabular-nums">
             <span>
               {activeTab === 'summer'
                 ? '여름 의류'
@@ -269,24 +274,19 @@ export const AllItemsModal: React.FC<AllItemsModalProps> = ({
                 : '겨울 방한 의류'}{' '}
               ({displayedItems.length}개)
             </span>
-            <span className="text-blue-600 font-semibold">
+            <span className="text-brand-700 font-semibold">
               총 {selectedItems.filter((x) => x && x !== '없음').length}개 선택됨
             </span>
           </div>
 
           {displayedItems.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-400">
+            <div className="py-12 text-center text-[13px] text-slate-500">
               해당 계절에 등록된 의류가 없습니다.
             </div>
           ) : (
             <div className="flex flex-wrap gap-2 pt-1">
               {displayedItems.map((item) => {
                 const isSelected = selectedItems.includes(item);
-                const score = getItemInsulationScore(item);
-                const itemCoverTemp = Math.round(scoreToCoverTemperature(score));
-                const baseTemp = currentTemp !== undefined ? currentTemp : 20;
-                const delta = Math.round(itemCoverTemp - baseTemp);
-                const scoreBadge = delta > 0 ? `+${delta}도` : `${delta}도`;
 
                 return (
                   <button
@@ -306,7 +306,7 @@ export const AllItemsModal: React.FC<AllItemsModalProps> = ({
                         ? '클릭하여 선택 해제'
                         : '선택 추가'
                     }
-                    className={`min-h-[38px] py-1.5 px-3.5 text-xs rounded-xl border transition-all active:scale-95 touch-manipulation select-none flex items-center justify-center cursor-pointer ${getItemChipWarmthClasses(
+                    className={`min-h-[38px] py-1.5 px-3.5 text-[13px] rounded-xl border transition-colors duration-150 active:scale-95 touch-manipulation select-none flex items-center justify-center cursor-pointer ${getItemChipWarmthClasses(
                       item,
                       category,
                       isSelected,
@@ -324,14 +324,14 @@ export const AllItemsModal: React.FC<AllItemsModalProps> = ({
         </div>
 
         {/* 모달 푸터 */}
-        <div className="p-4 border-t border-slate-100 flex items-center justify-between bg-slate-50/50">
-          <span className="text-xs text-slate-500">
-            탭을 이동해도 선택된 복장은 안전하게 유지됩니다.
+        <div className="p-4 border-t border-slate-100 flex items-center justify-between bg-[#F8FAFC]">
+          <span className="text-[13px] text-slate-600">
+            탭을 이동해도 선택된 복장은 유지됩니다.
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition-all shadow-xs cursor-pointer active:scale-95"
+            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-[13px] font-semibold rounded-xl transition-colors duration-150 shadow-sm cursor-pointer active:scale-95"
           >
             확인
           </button>

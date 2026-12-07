@@ -72,10 +72,11 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
       };
     }
 
-    // 인증 상태 실시간 리스너
+    // 인증 상태 실시간 리스너 (마운트 시 초기 세션은 위 checkAccess() 1회만 실행)
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(() => {
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'INITIAL_SESSION') return;
       void checkAccess();
     });
 
@@ -122,14 +123,14 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
   // 1. 권한 확인 로딩 중
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-8 max-w-sm w-full text-center space-y-4">
-          <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-2xl mx-auto flex items-center justify-center">
+      <div className="min-h-screen bg-[#F4F6FA] flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-card border border-slate-200/90 p-8 max-w-sm w-full text-center space-y-4">
+          <div className="w-12 h-12 bg-brand-50 text-brand-600 rounded-2xl mx-auto flex items-center justify-center">
             <Loader2 className="w-6 h-6 animate-spin" />
           </div>
           <div>
-            <h3 className="text-base font-bold text-slate-800">관리자 권한 확인 중</h3>
-            <p className="text-xs text-slate-500 mt-1">
+            <h2 className="text-base font-bold text-slate-900">관리자 권한 확인 중</h2>
+            <p className="text-[13px] text-slate-600 mt-1">
               Supabase RLS 및 사용자 권한을 안전하게 검증하고 있습니다.
             </p>
           </div>
@@ -141,35 +142,33 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
   // 2. 비로그인 상태 (로그인 페이지/모달 유도)
   if (!isAuthenticated) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-6 sm:p-8 max-w-md w-full text-center space-y-6">
-          <div className="w-16 h-16 bg-amber-50 text-amber-600 rounded-3xl mx-auto flex items-center justify-center border border-amber-200/60 shadow-xs">
-            <Lock className="w-8 h-8" />
+      <div className="min-h-screen bg-[#F4F6FA] flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-card border border-slate-200/90 p-6 sm:p-8 max-w-md w-full text-center space-y-6">
+          <div className="w-14 h-14 bg-amber-50 text-amber-600 rounded-2xl mx-auto flex items-center justify-center border border-amber-200/80">
+            <Lock className="w-7 h-7" />
           </div>
 
           <div className="space-y-2">
-            <span className="text-[11px] font-bold px-2.5 py-1 bg-amber-100/70 text-amber-800 rounded-full border border-amber-200">
-              인증 필요
-            </span>
-            <h2 className="text-xl font-bold text-slate-900 mt-2">
+            <h2 className="text-lg font-bold text-slate-900">
               관리자 로그인이 필요합니다
             </h2>
-            <p className="text-xs text-slate-500 leading-relaxed max-w-xs mx-auto">
+            <p className="text-[13px] text-slate-600 leading-relaxed max-w-xs mx-auto">
               온도별 평가 데이터 관리 페이지는 승인된 관리자 계정으로 로그인한 경우에만 접근할 수 있습니다.
             </p>
           </div>
 
           {switchError && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 font-medium">
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-[13px] text-rose-700 font-medium">
               {switchError}
             </div>
           )}
 
-          <div className="space-y-2.5 pt-2">
+          <div className="space-y-2.5 pt-1">
             <button
+              type="button"
               onClick={handleKakaoLogin}
               disabled={isLoggingIn}
-              className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-[#FEE500] hover:bg-[#FDD800] text-[#191919] text-sm font-bold rounded-2xl shadow-xs transition-all active:scale-[0.98] disabled:opacity-50"
+              className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-[#FEE500] hover:bg-[#FDD835] text-[#191919] text-sm font-bold rounded-xl shadow-sm transition-colors duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
             >
               {isLoggingIn ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -181,7 +180,7 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
 
             <Link
               href="/"
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold rounded-2xl transition-all active:scale-[0.98]"
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#EEF2F7] hover:bg-slate-200/80 text-slate-700 text-[13px] font-semibold rounded-xl transition-colors duration-150 active:scale-[0.98]"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>메인 홈으로 돌아가기</span>
@@ -200,42 +199,37 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
     const currentEmail = profile?.email || user?.email || '이메일 미제공';
 
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="bg-white rounded-3xl shadow-sm border border-rose-200/80 p-6 sm:p-8 max-w-md w-full text-center space-y-6">
-          <div className="w-16 h-16 bg-rose-50 text-rose-600 rounded-3xl mx-auto flex items-center justify-center border border-rose-200 shadow-xs">
-            <ShieldAlert className="w-8 h-8" />
+      <div className="min-h-screen bg-[#F4F6FA] flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-card border border-rose-200/90 p-6 sm:p-8 max-w-md w-full text-center space-y-6">
+          <div className="w-14 h-14 bg-rose-50 text-rose-600 rounded-2xl mx-auto flex items-center justify-center border border-rose-200">
+            <ShieldAlert className="w-7 h-7" />
           </div>
 
           <div className="space-y-2">
-            <span className="text-[11px] font-bold px-2.5 py-1 bg-rose-100 text-rose-800 rounded-full border border-rose-200">
-              접근 차단 (403 Forbidden)
-            </span>
-            <h2 className="text-xl font-bold text-slate-900 mt-2">
-              접근 권한이 없습니다. (관리자 전용)
+            <h2 className="text-lg font-bold text-slate-900">
+              접근 권한이 없습니다 (403)
             </h2>
-            <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
+            <p className="text-[13px] text-slate-600 leading-relaxed max-w-sm mx-auto">
               이 페이지는 승인된 시스템 관리자에게만 열려 있는 통계 및 데이터 관리 구역입니다.
             </p>
           </div>
 
-          {/* 현재 로그인된 계정 정보 뱃지 */}
-          <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 text-left flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center text-slate-600 font-bold text-sm shrink-0">
+          {/* 현재 로그인된 계정 정보 */}
+          <div className="p-3.5 bg-[#F8FAFC] rounded-xl border border-slate-200 text-left flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center text-slate-700 font-bold text-sm shrink-0">
               {currentName.substring(0, 1)}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-slate-800 truncate">{currentName}</span>
-                <span className="text-[10px] px-1.5 py-0.5 bg-slate-200 text-slate-600 rounded font-medium">
-                  일반 사용자
-                </span>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold text-slate-900 truncate">{currentName}</span>
+                <span className="text-[12px] text-slate-500 font-medium">일반 사용자</span>
               </div>
-              <p className="text-[11px] text-slate-500 truncate">{currentEmail}</p>
+              <p className="text-[13px] text-slate-600 truncate">{currentEmail}</p>
             </div>
           </div>
 
           {(switchError || accessError) && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 font-medium text-left">
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-[13px] text-rose-700 font-medium text-left">
               {switchError || `권한 확인 오류: ${accessError}`}
             </div>
           )}
@@ -243,16 +237,17 @@ export const AdminGuard: React.FC<AdminGuardProps> = ({ children }) => {
           <div className="space-y-2.5 pt-1">
             <Link
               href="/"
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-2xl shadow-xs transition-all active:scale-[0.98]"
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-3 bg-brand-600 hover:bg-brand-700 text-white text-sm font-bold rounded-xl shadow-sm transition-colors duration-150 active:scale-[0.98]"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-4 h-4" />
               <span>메인 화면으로 이동</span>
             </Link>
 
             <button
+              type="button"
               onClick={handleSwitchAccount}
               disabled={isSwitching}
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold rounded-2xl transition-all active:scale-[0.98] disabled:opacity-50"
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#EEF2F7] hover:bg-slate-200/80 text-slate-700 text-[13px] font-semibold rounded-xl transition-colors duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
             >
               {isSwitching ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

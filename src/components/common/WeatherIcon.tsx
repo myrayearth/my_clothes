@@ -8,20 +8,27 @@ interface WeatherIconProps {
   className?: string;
   isDay?: boolean;
   size?: number;
+  animated?: boolean;
 }
 
-export const WeatherIcon: React.FC<WeatherIconProps> = ({
-  weatherCode,
-  className = 'w-6 h-6',
-  isDay,
-  size,
-}) => {
-  return (
-    <AnimatedWeatherIcon
-      weatherCode={weatherCode}
-      className={className}
-      isDay={isDay}
-      size={size}
-    />
-  );
-};
+export const WeatherIcon: React.FC<WeatherIconProps> = React.memo(
+  ({
+    weatherCode,
+    className = 'w-6 h-6',
+    isDay,
+    size,
+    animated = false,
+  }) => {
+    return (
+      <AnimatedWeatherIcon
+        weatherCode={weatherCode}
+        className={className}
+        isDay={isDay}
+        size={size}
+        animated={animated}
+      />
+    );
+  }
+);
+
+WeatherIcon.displayName = 'WeatherIcon';

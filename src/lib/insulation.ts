@@ -397,9 +397,9 @@ export function getItemChipWarmthClasses(
   isSelected: boolean,
   isRecommended: boolean = false
 ): string {
-  // 1. 선택된 항목: 옅은 노란색(amber-100) 배경 + 진한 텍스트(amber-950) 볼드 + 내부 3px 외곽선(ring-inset ring-[3px] ring-amber-400)으로 크기 변화 없이 강력한 선택 강조
+  // 1. 선택된 항목: 옅은 노란색(amber-100) 배경 + 진한 텍스트(amber-950) 볼드 + 내부 2px 외곽선(ring-inset ring-2 ring-amber-400)으로 크기 변화 없이 명확한 선택 강조
   if (isSelected) {
-    return 'bg-amber-100 text-amber-950 border-amber-400 ring-inset ring-[3px] ring-amber-400 font-bold';
+    return 'bg-amber-100 text-amber-950 border-amber-400 ring-inset ring-2 ring-amber-400 font-bold';
   }
 
   // 2. 추천 항목 (미선택 상태, 이너 추천 포함): 그래프 '적정' 영역과 일관된 연두색(emerald-50 / border-emerald-300) 적용
@@ -418,7 +418,7 @@ export function getItemChipWarmthClasses(
   if (category === 'outer') {
     if (score >= 70) {
       // 숏패딩(70), 롱패딩(82), 두꺼운 다운 패딩(95)
-      return 'bg-rose-100 hover:bg-rose-200/80 text-[#0b192c] border-rose-300 font-semibold shadow-2xs';
+      return 'bg-rose-100 hover:bg-rose-200/80 text-[#0b192c] border-rose-300 font-semibold shadow-sm';
     }
     if (score >= 45) {
       // 경량 패딩(48), 겨울 코트(58)
@@ -441,14 +441,14 @@ export function getItemChipWarmthClasses(
       return 'bg-blue-50 hover:bg-blue-100 text-[#0b192c] border-blue-200 font-semibold';
     }
     // 얇은 가디건(14)
-    return 'bg-blue-100 hover:bg-blue-200/80 text-[#0b192c] border-blue-300 font-semibold shadow-2xs';
+    return 'bg-blue-100 hover:bg-blue-200/80 text-[#0b192c] border-blue-300 font-semibold shadow-sm';
   }
 
   // 4. 상의(Top) 보온 스펙트럼 (2 ~ 35점, 글자색: 검은색에 가까운 네이비)
   if (category === 'top') {
     if (score >= 30) {
       // 기모 맨투맨/후드(30), 두꺼운 니트/기모 폴라(35)
-      return 'bg-rose-100 hover:bg-rose-200/80 text-[#0b192c] border-rose-300 font-semibold shadow-2xs';
+      return 'bg-rose-100 hover:bg-rose-200/80 text-[#0b192c] border-rose-300 font-semibold shadow-sm';
     }
     if (score >= 20) {
       // 기모 내의(20), 목폴라/두꺼운 셔츠(24)
@@ -471,14 +471,14 @@ export function getItemChipWarmthClasses(
       return 'bg-blue-50 hover:bg-blue-100 text-[#0b192c] border-blue-200 font-semibold';
     }
     // 민소매(2)
-    return 'bg-blue-100 hover:bg-blue-200/80 text-[#0b192c] border-blue-300 font-semibold shadow-2xs';
+    return 'bg-blue-100 hover:bg-blue-200/80 text-[#0b192c] border-blue-300 font-semibold shadow-sm';
   }
 
   // 5. 하의(Bottom) 보온 스펙트럼 (3 ~ 45점, 글자색: 검은색에 가까운 네이비)
   if (category === 'bottom') {
     if (score >= 34) {
       // 기모 바지(34), 패딩/방한 바지(43)
-      return 'bg-rose-100 hover:bg-rose-200/80 text-[#0b192c] border-rose-300 font-semibold shadow-2xs';
+      return 'bg-rose-100 hover:bg-rose-200/80 text-[#0b192c] border-rose-300 font-semibold shadow-sm';
     }
     if (score >= 26) {
       // 두꺼운 긴바지(26)
@@ -501,7 +501,7 @@ export function getItemChipWarmthClasses(
       return 'bg-blue-50 hover:bg-blue-100 text-[#0b192c] border-blue-200 font-semibold';
     }
     // 반바지(3)
-    return 'bg-blue-100 hover:bg-blue-200/80 text-[#0b192c] border-blue-300 font-semibold shadow-2xs';
+    return 'bg-blue-100 hover:bg-blue-200/80 text-[#0b192c] border-blue-300 font-semibold shadow-sm';
   }
 
   return 'bg-slate-50 hover:bg-slate-100 text-[#0b192c] border-slate-200 font-semibold';

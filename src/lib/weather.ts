@@ -61,28 +61,129 @@ export function getWeatherInterpretation(code: number): {
   }
 }
 
+const WEATHER_CACHE_TTL_MS = 20 * 60 * 1000; // 20분 캐시
+
+interface WeatherCacheEntry {
+  timestamp: number;
+  data: ProcessedWeatherData;
+}
+
+const memoryWeatherCache = new Map<string, WeatherCacheEntry>();
+const inFlightWeatherRequests = new Map<string, Promise<ProcessedWeatherData>>();
+
+function getWeatherCacheKey(latitude: number, longitude: number): string {
+  return `${latitude.toFixed(2)},${longitude.toFixed(2)}`;
+}
+
+function isWeatherCacheValid(entry: WeatherCacheEntry): boolean {
+  if (!entry || !entry.data || Date.now() - entry.timestamp >= WEATHER_CACHE_TTL_MS) {
+    return false;
+  }
+  const { effectiveDateStr, hour } = getEffectiveDateStringForTimeZone(
+    new Date(),
+    entry.data.timezone
+  );
+  return (
+    entry.data.effectiveDate === effectiveDateStr &&
+    entry.data.fetchedHour === hour
+  );
+}
+
+function readCachedWeather(cacheKey: string): ProcessedWeatherData | null {
+  const mem = memoryWeatherCache.get(cacheKey);
+  if (mem) {
+    if (isWeatherCacheValid(mem)) {
+      return mem.data;
+    }
+    memoryWeatherCache.delete(cacheKey);
+  }
+
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      const storageKey = `ondofit_weather_v1_${cacheKey}`;
+      const raw = sessionStorage.getItem(storageKey);
+      if (raw) {
+        const parsed: WeatherCacheEntry = JSON.parse(raw);
+        if (isWeatherCacheValid(parsed)) {
+          memoryWeatherCache.set(cacheKey, parsed);
+          return parsed.data;
+        }
+        sessionStorage.removeItem(storageKey);
+      }
+    } catch {
+      // 캐시 파싱 실패 시 무시하고 재조회
+    }
+  }
+
+  return null;
+}
+
+function writeCachedWeather(cacheKey: string, data: ProcessedWeatherData): void {
+  const entry: WeatherCacheEntry = { timestamp: Date.now(), data };
+  memoryWeatherCache.set(cacheKey, entry);
+
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      sessionStorage.setItem(`ondofit_weather_v1_${cacheKey}`, JSON.stringify(entry));
+    } catch {
+      // sessionStorage quota 초과 등 안전 무시
+    }
+  }
+}
+
 /**
  * Open-Meteo Forecast API 호출 및 데이터 가공
- * (새벽 02:00 롤오버 지원을 위해 past_days=1을 포함하여 전일 08/13/19시 데이터 확보)
+ * - 좌표 기반 20분 TTL 메모리 + sessionStorage 캐싱 및 동시 요청 병합
+ * - 새벽 02:00 롤오버 지원을 위해 past_days=1을 포함하여 전일 08/13/19시 데이터 확보
  */
 export async function fetchWeatherData(
   latitude: number,
-  longitude: number
+  longitude: number,
+  options?: { forceRefresh?: boolean }
 ): Promise<ProcessedWeatherData> {
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&hourly=temperature_2m,apparent_temperature,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min&timezone=auto&past_days=1&forecast_days=8`;
+  const cacheKey = getWeatherCacheKey(latitude, longitude);
+  const forceRefresh = options?.forceRefresh === true;
 
-  const res = await fetch(url, {
-    headers: { Accept: 'application/json' },
-    // 30분 단위 클라이언트/서버 캐시
-    next: { revalidate: 1800 },
-  });
+  if (!forceRefresh) {
+    const cached = readCachedWeather(cacheKey);
+    if (cached) {
+      return cached;
+    }
 
-  if (!res.ok) {
-    throw new Error(`날씨 데이터를 불러오는데 실패했습니다. (HTTP ${res.status})`);
+    const existingInFlight = inFlightWeatherRequests.get(cacheKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
   }
 
-  const raw: ForecastApiResponse = await res.json();
-  return processWeatherData(raw);
+  const requestPromise = (async () => {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&hourly=temperature_2m,apparent_temperature,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min&timezone=auto&past_days=1&forecast_days=8`;
+
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+    });
+
+    if (!res.ok) {
+      throw new Error(`날씨 데이터를 불러오는데 실패했습니다. (HTTP ${res.status})`);
+    }
+
+    const raw: ForecastApiResponse = await res.json();
+    const processed = processWeatherData(raw);
+    writeCachedWeather(cacheKey, processed);
+    return processed;
+  })();
+
+  if (!forceRefresh) {
+    inFlightWeatherRequests.set(cacheKey, requestPromise);
+  }
+
+  try {
+    return await requestPromise;
+  } finally {
+    if (inFlightWeatherRequests.get(cacheKey) === requestPromise) {
+      inFlightWeatherRequests.delete(cacheKey);
+    }
+  }
 }
 
 /**

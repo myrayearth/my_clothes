@@ -96,6 +96,23 @@ interface GeoCacheEntry {
   data: PlaceNameResult;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = 4000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 /**
  * 위도(lat), 경도(lon) 좌표를 기반으로 무료 역지오코딩(Reverse Geocoding)을 수행하여
  * 국가명과 도시/지역명을 반환합니다.
@@ -139,7 +156,7 @@ export async function getPlaceNameFromCoords(
   // 1차 시도: BigDataCloud Reverse Geocoding API (Key 불필요, 빠르고 정확함)
   try {
     const endpoint = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=ko`;
-    const res = await fetch(endpoint);
+    const res = await fetchWithTimeout(endpoint, {}, 4000);
     if (res.ok) {
       const data = await res.json();
       const country = data.countryName || '대한민국';
@@ -167,9 +184,13 @@ export async function getPlaceNameFromCoords(
   // 2차 시도: OpenStreetMap Nominatim Fallback
   try {
     const endpoint = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&accept-language=ko`;
-    const res = await fetch(endpoint, {
-      headers: { 'User-Agent': 'WeatherOutfitApp/1.0' },
-    });
+    const res = await fetchWithTimeout(
+      endpoint,
+      {
+        headers: { 'User-Agent': 'WeatherOutfitApp/1.0' },
+      },
+      4000
+    );
     if (res.ok) {
       const data = await res.json();
       const addr = data.address || {};
@@ -279,10 +300,14 @@ export async function searchCities(query: string): Promise<LocationInfo[]> {
   )}&count=6&language=ko&format=json`;
 
   try {
-    const res = await fetch(endpoint, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
+    const res = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      5000
+    );
 
     if (!res.ok) {
       throw new Error(`도시 검색 실패 (HTTP ${res.status})`);

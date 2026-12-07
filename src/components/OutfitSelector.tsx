@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useState, useMemo, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import { OutfitRuleStep, OutfitSelection, OutfitCategory } from '@/types/outfit';
 import { OutfitLog, UserGender } from '@/types/database';
 import { getOutfitRuleByTemperature, getDefaultOutfitSelection, syncOnePieceSelection, isOnePieceItem } from '@/lib/outfit';
 import {
   calculateWeightedRecommendations,
+  CalculatedOutfitOptions,
 } from '@/lib/recommendation';
 import { filterItemsByGender } from '@/lib/gender';
 import {
@@ -14,9 +16,13 @@ import {
   getRelativeCoverStatus,
   getItemChipWarmthClasses,
 } from '@/lib/insulation';
-import { AllItemsModal } from '@/components/outfit/AllItemsModal';
 import { isPinnedInnerItem, isInnerClothingItem } from '@/lib/itemPicker';
 import { Shirt, RotateCcw, Plus, ExternalLink, Sparkles, Zap, Users } from 'lucide-react';
+
+const AllItemsModal = dynamic(
+  () => import('@/components/outfit/AllItemsModal').then((m) => m.AllItemsModal),
+  { ssr: false }
+);
 
 interface OutfitSelectorProps {
   temperature: number;
@@ -31,9 +37,10 @@ interface OutfitSelectorProps {
   gender?: UserGender;
   includeGuestData?: boolean;
   onToggleIncludeGuestData?: () => void;
+  precomputedRecommendation?: CalculatedOutfitOptions;
 }
 
-export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
+export const OutfitSelector: React.FC<OutfitSelectorProps> = React.memo(({
   temperature,
   actualTemperature,
   timeSlotLabel,
@@ -45,8 +52,12 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
   gender = 'male',
   includeGuestData: controlledIncludeGuestData,
   onToggleIncludeGuestData,
+  precomputedRecommendation,
 }) => {
-  const currentRule: OutfitRuleStep = getOutfitRuleByTemperature(temperature);
+  const currentRule: OutfitRuleStep = useMemo(
+    () => getOutfitRuleByTemperature(temperature),
+    [temperature]
+  );
 
   // [모든 항목 보기] 모달 상태 관리
   const [modalCategory, setModalCategory] = useState<OutfitCategory | null>(null);
@@ -78,8 +89,11 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
     }
   };
 
-  // 성별 필터링 및 개인화/게스트 누적 가중치가 반영된 옵션 산출
+  // 성별 필터링 및 개인화/게스트 누적 가중치가 반영된 옵션 산출 (부모 사전 계산 시 재계산 생략)
   const { options: dynamicOptions, defaults: dynamicDefaults, weights } = useMemo(() => {
+    if (precomputedRecommendation) {
+      return precomputedRecommendation;
+    }
     return calculateWeightedRecommendations(
       currentRule,
       allLogs,
@@ -89,7 +103,16 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
       gender,
       includeGuestData
     );
-  }, [currentRule, allLogs, temperature, currentUser, isLoggedIn, gender, includeGuestData]);
+  }, [
+    precomputedRecommendation,
+    currentRule,
+    allLogs,
+    temperature,
+    currentUser,
+    isLoggedIn,
+    gender,
+    includeGuestData,
+  ]);
 
   // 원피스 상하의 동기화 및 안전장치가 적용된 selection 업데이트 래퍼
   const updateSelection = (newSelection: OutfitSelection) => {
@@ -453,637 +476,622 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
   }, [selection.items, dynamicOptions.items, gender]);
 
   return (
-    <div className="space-y-4">
-      {/* 1. 복장 선택 및 게이지 플로우 래퍼: ITEM(소품)의 마지막 줄까지 게이지가 sticky로 유지됨 */}
-      <div className="relative outfit-flow-wrapper space-y-4">
-        {/* 컴포넌트 헤더 카드 */}
-        <div className="bg-white rounded-2xl shadow-xs border border-slate-200/90 p-4 sm:p-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm font-bold text-slate-800">
-                  {timeSlotLabel} 맞춤 복장 제안
-                </h3>
-                <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-900 text-white shrink-0 flex items-center gap-1">
-                  <span>체감 {temperature}°C</span>
+    <section aria-label="맞춤 복장 제안">
+      <div className="bg-white rounded-2xl shadow-card border border-slate-200/90 divide-y divide-slate-100 overflow-hidden">
+        {/* 1. 컴포넌트 헤더 */}
+        <div className="p-5 space-y-3.5">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-baseline gap-2.5 flex-wrap tabular-nums">
+              <h2 className="text-base font-bold tracking-[-0.015em] text-slate-900">
+                {timeSlotLabel} 맞춤 복장 제안
+              </h2>
+              <span className="text-sm font-bold text-brand-700">
+                체감 {temperature}°C
+              </span>
+              {actualTemperature !== undefined && actualTemperature !== temperature && (
+                <span className="text-[13px] font-medium text-slate-500">
+                  (실제 {actualTemperature}°C)
                 </span>
-                {actualTemperature !== undefined && actualTemperature !== temperature && (
-                  <span className="text-[11px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 shrink-0">
-                    실제 {actualTemperature}°C
-                  </span>
-                )}
-                <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-brand-50 text-brand-700 border border-brand-200">
-                  {currentRule.label}
-                </span>
-
-                {/* 가중치 추천 모드 뱃지 */}
-                {weights.mode === 'personal_weighted' ? (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-brand-50 text-brand-700 border border-brand-200 flex items-center gap-1">
-                    <Sparkles className="w-3 h-3 text-brand-600" />
-                    <span>내 맞춤 추천 ({weights.personalCount}건 반영)</span>
-                  </span>
-                ) : weights.mode === 'guest_weighted' ? (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
-                    <Users className="w-3 h-3 text-emerald-600" />
-                    <span>전체 사용자 의견 반영 ({weights.guestCount}건)</span>
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200">
-                    {weights.description}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                <strong className="text-brand-600 font-semibold">{currentRule.label}</strong> : {weights.description}
-              </p>
+              )}
             </div>
+            <p className="text-[13px] text-slate-600 leading-relaxed">
+              <strong className="text-slate-800 font-semibold">{currentRule.label}</strong>
+              <span className="mx-1.5 text-slate-300">·</span>
+              <span>{weights.description}</span>
+            </p>
+          </div>
 
-            {/* 복장 추천 리셋 제어 버튼 세트 */}
-            <div className="flex items-center gap-2 self-start sm:self-center flex-wrap">
-              {/* 0. 전체 사용자 의견 반영 체크 버튼 */}
-              <button
-                type="button"
-                onClick={handleToggleGuestData}
-                className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg font-semibold transition-all active:scale-95 touch-manipulation border shadow-2xs cursor-pointer select-none ${
-                  includeGuestData
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100/80'
-                    : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/70 hover:text-slate-800'
+          {/* 복장 추천 제어 컨트롤 */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={handleToggleGuestData}
+              aria-pressed={includeGuestData}
+              className={`flex items-center gap-1.5 text-[13px] px-3 py-1.5 rounded-xl font-semibold transition-colors duration-150 ease-out active:scale-95 touch-manipulation border cursor-pointer select-none ${
+                includeGuestData
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100/80'
+                  : 'bg-[#EEF2F7] text-slate-700 border-slate-200/80 hover:bg-slate-200/80'
+              }`}
+              title={
+                includeGuestData
+                  ? '다른 사용자들의 체감 평가 데이터가 추천에 함께 반영 중입니다. (클릭 시 제외)'
+                  : '다른 사용자들의 체감 평가 데이터를 추천에 함께 반영합니다.'
+              }
+            >
+              <Users
+                className={`w-3.5 h-3.5 ${
+                  includeGuestData ? 'text-emerald-600' : 'text-slate-500'
                 }`}
-                title={
+              />
+              <span>전체 사용자 의견 포함</span>
+              <span
+                className={`w-3.5 h-3.5 rounded flex items-center justify-center border text-[10px] font-bold transition-colors ${
                   includeGuestData
-                    ? '다른 사용자들의 체감 평가 데이터가 추천에 함께 반영 중입니다. (클릭 시 제외)'
-                    : '다른 사용자들의 체감 평가 데이터를 추천에 함께 반영합니다.'
-                }
+                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                    : 'bg-white border-slate-300 text-transparent'
+                }`}
               >
-                <Users className={`w-3.5 h-3.5 ${includeGuestData ? 'text-emerald-600' : 'text-slate-400'}`} />
-                <span>전체 사용자 의견 포함</span>
-                <span
-                  className={`w-3.5 h-3.5 rounded flex items-center justify-center border text-[9px] font-bold transition-colors ${
-                    includeGuestData
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : 'bg-white border-slate-300 text-transparent'
-                  }`}
-                >
-                  ✓
-                </span>
-              </button>
+                ✓
+              </span>
+            </button>
 
-              {/* 1. 기본 추천 */}
-              <button
-                type="button"
-                onClick={handleResetToRuleDefault}
-                className="flex items-center gap-1.5 text-xs text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 px-2.5 py-1.5 rounded-lg font-semibold transition-all active:scale-95 touch-manipulation border border-slate-200 shadow-2xs cursor-pointer"
-                title="기온별 표준 기본 추천 복장으로 복원"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-                <span>기본 추천</span>
-              </button>
+            <button
+              type="button"
+              onClick={handleResetToRuleDefault}
+              className="flex items-center gap-1.5 text-[13px] text-slate-700 hover:text-slate-900 bg-[#EEF2F7] hover:bg-slate-200/80 px-3 py-1.5 rounded-xl font-semibold transition-colors duration-150 ease-out active:scale-95 touch-manipulation cursor-pointer"
+              title="기온별 표준 기본 추천 복장으로 복원"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+              <span>기본 추천</span>
+            </button>
 
-              {/* 2. 맞춤 추천 */}
-              <button
-                type="button"
-                onClick={handleApplyAggregatedRecommendations}
-                className="flex items-center gap-1.5 text-xs text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100/80 px-2.5 py-1.5 rounded-lg font-semibold transition-all active:scale-95 touch-manipulation border border-blue-200 shadow-2xs cursor-pointer"
-                title="체감 평가 데이터가 반영된 맞춤 복장 적용"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                <span>맞춤 추천</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleApplyAggregatedRecommendations}
+              className="flex items-center gap-1.5 text-[13px] text-brand-700 hover:text-brand-800 bg-brand-50 hover:bg-brand-100/80 px-3 py-1.5 rounded-xl font-semibold transition-colors duration-150 ease-out active:scale-95 touch-manipulation border border-brand-200/80 cursor-pointer"
+              title="체감 평가 데이터가 반영된 맞춤 복장 적용"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-brand-600" />
+              <span>맞춤 추천</span>
+            </button>
           </div>
         </div>
 
-        {/* 복장 선택 섹션 목록 카드 */}
-        <div className="bg-white rounded-2xl shadow-xs border border-slate-200/90 p-4 sm:p-5 space-y-4">
-        {/* 1. OUTER (외투 - 다중 선택 및 레이어드 지원) */}
-        <div>
-          <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                <span>외투 (겉옷)</span>
-                <span className="text-[10px] text-brand-700 bg-brand-50 border border-brand-200/60 font-medium px-1.5 py-0.2 rounded">
-                  + 겹쳐 입기
-                </span>
-              </label>
-              {isOuterCustomSelected && (
-                <span className="text-[10px] font-semibold text-brand-700 bg-brand-50 px-1.5 py-0.2 rounded border border-brand-200">
-                  직접 선택
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setModalCategory('outer')}
-                className="text-[11px] font-semibold text-brand-600 hover:text-brand-700 flex items-center gap-0.5 underline underline-offset-2"
-              >
-                <span>[전체 보기]</span>
-                <ExternalLink className="w-3 h-3" />
-              </button>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleResetCategory('outer')}
-                className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200/80 px-2 py-0.5 rounded-md transition-all active:scale-95 touch-manipulation cursor-pointer border border-slate-200"
-                title="외투 항목 초기화 (추천 기본값으로 복원)"
-              >
-                <RotateCcw className="w-3 h-3 text-slate-500" />
-                <span>초기화</span>
-              </button>
-              <span className="text-xs font-semibold text-brand-700 bg-brand-50 border border-brand-200/60 px-2 py-0.5 rounded-md truncate max-w-[190px]">
-                {selection.outer.filter((x) => x && x !== '없음').length}개 선택
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {visibleOuterOptions.map((opt) => {
-              const isSelected = selection.outer.includes(opt);
-              const isCustom = !dynamicOptions.outer.includes(opt);
-              const isRecommended = opt === currentRule.recommend.outer;
-
-              return (
-                <div
-                  key={opt}
-                  className={`inline-flex items-center rounded-xl border text-xs transition-all duration-150 select-none overflow-hidden ${getItemChipWarmthClasses(
-                    opt,
-                    'outer',
-                    isSelected,
-                    isRecommended
-                  )}`}
-                >
-                  {/* 좌측 텍스트 (단일 선택 전환 또는 해제) */}
-                  <button
-                    type="button"
-                    onClick={() => handleMultiSelectCardClick('outer', opt)}
-                    className="min-h-[38px] py-1.5 px-3.5 flex items-center justify-center gap-1.5 active:opacity-80 touch-manipulation cursor-pointer flex-1"
-                    title={isSelected ? '클릭하여 선택 해제' : `${opt} 선택`}
-                  >
-                    <span className={isSelected ? 'text-amber-950 font-bold' : 'text-[#0b192c] font-semibold'}>
-                      {opt}
-                    </span>
-                    {isRecommended && (
-                      <span
-                        className={`text-[9px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
-                          isSelected
-                            ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
-                            : 'text-emerald-800 bg-emerald-100/90 border-emerald-300'
-                        }`}
-                      >
-                        <Sparkles className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                        <span>추천</span>
-                      </span>
-                    )}
-                    {isCustom && (
-                      <span
-                        className={`text-[9px] font-semibold px-1 py-0.2 rounded border shrink-0 ${
-                          isSelected
-                            ? 'text-amber-900 bg-amber-200/80 border-amber-400'
-                            : 'text-brand-700 bg-brand-50 border-brand-200'
-                        }`}
-                      >
-                        직접선택
-                      </span>
-                    )}
-                  </button>
-
-                  {/* 우측 + 버튼 (레이어드/다중선택 추가 및 해제) */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleMultiSelectIconClick('outer', opt);
-                    }}
-                    className={`min-h-[38px] px-2.5 py-1.5 flex items-center justify-center border-l transition-colors active:scale-90 touch-manipulation cursor-pointer ${
-                      isSelected
-                        ? 'border-amber-400 bg-amber-200/90 hover:bg-amber-300 text-amber-950'
-                        : 'border-inherit hover:bg-black/5 text-[#0b192c]/70 hover:text-[#0b192c]'
-                    }`}
-                    title={isSelected ? '선택 해제' : `${opt} 레이어드 추가`}
-                  >
-                    <Plus className={`w-3.5 h-3.5 transition-transform ${isSelected ? 'rotate-45' : ''}`} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 2. 상의 (다중 선택 및 이너 예외) */}
-        <div>
-          <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                <span>상의</span>
-                <span className="text-[10px] text-brand-700 bg-brand-50 border border-brand-200/60 font-medium px-1.5 py-0.2 rounded">
-                  + 겹쳐 입기
-                </span>
-              </label>
-              {isTopCustomSelected && (
-                <span className="text-[10px] font-semibold text-brand-700 bg-brand-50 px-1.5 py-0.2 rounded border border-brand-200">
-                  직접 선택
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setModalCategory('top')}
-                className="text-[11px] font-semibold text-brand-600 hover:text-brand-700 flex items-center gap-0.5 underline underline-offset-2"
-              >
-                <span>[전체 보기]</span>
-                <ExternalLink className="w-3 h-3" />
-              </button>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleResetCategory('top')}
-                className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200/80 px-2 py-0.5 rounded-md transition-all active:scale-95 touch-manipulation cursor-pointer border border-slate-200"
-                title="상의 항목 초기화 (추천 기본값으로 복원)"
-              >
-                <RotateCcw className="w-3 h-3 text-slate-500" />
-                <span>초기화</span>
-              </button>
-              <span className="text-xs font-semibold text-brand-700 bg-brand-50 border border-brand-200/60 px-2 py-0.5 rounded-md truncate max-w-[190px]">
-                {selection.top.length}개 선택
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {visibleTopOptions.map((opt) => {
-              const isSelected = selection.top.includes(opt);
-              const isCustom = !dynamicOptions.top.includes(opt);
-              const isInner = isPinnedInnerItem(opt, 'top', temperature) || isInnerClothingItem(opt);
-              const isRecommended = currentRule.recommend.top.includes(opt);
-
-              return (
-                <div
-                  key={opt}
-                  className={`inline-flex items-center rounded-xl border text-xs transition-all duration-150 select-none overflow-hidden ${getItemChipWarmthClasses(
-                    opt,
-                    'top',
-                    isSelected,
-                    isRecommended
-                  )}`}
-                >
-                  {/* 좌측 텍스트 (단일 선택 전환, 이너 중복 예외 처리) */}
-                  <button
-                    type="button"
-                    onClick={() => handleMultiSelectCardClick('top', opt)}
-                    className="min-h-[38px] py-1.5 px-3.5 flex items-center justify-center gap-1.5 active:opacity-80 touch-manipulation cursor-pointer flex-1"
-                    title={
-                      isSelected
-                        ? selection.top.length === 1 && !isInnerClothingItem(opt)
-                          ? '최소 1개의 상의가 선택되어야 합니다.'
-                          : '클릭하여 선택 해제'
-                        : `${opt} 선택`
-                    }
-                  >
-                    <span className={isSelected ? 'text-amber-950 font-bold' : 'text-[#0b192c] font-semibold'}>
-                      {opt}
-                    </span>
-                    {isInner && (
-                      <span
-                        className={`text-[9px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
-                          isSelected
-                            ? 'text-sky-900 bg-sky-100 border-sky-300'
-                            : 'text-sky-700 bg-sky-100/80 border-sky-300'
-                        }`}
-                      >
-                        <Zap className="w-2.5 h-2.5 text-sky-500 shrink-0 fill-sky-500" />
-                        <span>내의</span>
-                      </span>
-                    )}
-                    {isRecommended && (
-                      <span
-                        className={`text-[9px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
-                          isSelected
-                            ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
-                            : 'text-emerald-800 bg-emerald-100/90 border-emerald-300'
-                        }`}
-                      >
-                        <Sparkles className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                        <span>추천</span>
-                      </span>
-                    )}
-                    {isCustom && (
-                      <span
-                        className={`text-[9px] font-semibold px-1 py-0.2 rounded border shrink-0 ${
-                          isSelected
-                            ? 'text-amber-900 bg-amber-200/80 border-amber-400'
-                            : 'text-brand-700 bg-brand-50 border-brand-200'
-                        }`}
-                      >
-                        직접선택
-                      </span>
-                    )}
-                  </button>
-
-                  {/* 우측 + 버튼 (레이어드/다중선택 추가 및 해제) */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleMultiSelectIconClick('top', opt);
-                    }}
-                    className={`min-h-[38px] px-2.5 py-1.5 flex items-center justify-center border-l transition-colors active:scale-90 touch-manipulation cursor-pointer ${
-                      isSelected
-                        ? 'border-amber-400 bg-amber-200/90 hover:bg-amber-300 text-amber-950'
-                        : 'border-inherit hover:bg-black/5 text-[#0b192c]/70 hover:text-[#0b192c]'
-                    }`}
-                    title={
-                      isSelected
-                        ? selection.top.length === 1
-                          ? '최소 1개의 상의가 선택되어야 합니다.'
-                          : '선택 해제'
-                        : `${opt} 레이어드 추가`
-                    }
-                  >
-                    <Plus className={`w-3.5 h-3.5 transition-transform ${isSelected ? 'rotate-45' : ''}`} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 3. 하의 (다중 선택 및 이너 예외) */}
-        <div>
-          <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                <span>하의</span>
-                <span className="text-[10px] text-brand-700 bg-brand-50 border border-brand-200/60 font-medium px-1.5 py-0.2 rounded">
-                  + 겹쳐 입기
-                </span>
-              </label>
-              {isBottomCustomSelected && (
-                <span className="text-[10px] font-semibold text-brand-700 bg-brand-50 px-1.5 py-0.2 rounded border border-brand-200">
-                  직접 선택
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setModalCategory('bottom')}
-                className="text-[11px] font-semibold text-brand-600 hover:text-brand-700 flex items-center gap-0.5 underline underline-offset-2"
-              >
-                <span>[전체 보기]</span>
-                <ExternalLink className="w-3 h-3" />
-              </button>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleResetCategory('bottom')}
-                className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200/80 px-2 py-0.5 rounded-md transition-all active:scale-95 touch-manipulation cursor-pointer border border-slate-200"
-                title="하의 항목 초기화 (추천 기본값으로 복원)"
-              >
-                <RotateCcw className="w-3 h-3 text-slate-500" />
-                <span>초기화</span>
-              </button>
-              <span className="text-xs font-semibold text-brand-700 bg-brand-50 border border-brand-200/60 px-2 py-0.5 rounded-md truncate max-w-[190px]">
-                {selection.bottom.length}개 선택
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {visibleBottomOptions.map((opt) => {
-              const isSelected = selection.bottom.includes(opt);
-              const isCustom = !dynamicOptions.bottom.includes(opt);
-              const isInner = isPinnedInnerItem(opt, 'bottom', temperature) || isInnerClothingItem(opt);
-              const isRecommended = currentRule.recommend.bottom.includes(opt);
-
-              return (
-                <div
-                  key={opt}
-                  className={`inline-flex items-center rounded-xl border text-xs transition-all duration-150 select-none overflow-hidden ${getItemChipWarmthClasses(
-                    opt,
-                    'bottom',
-                    isSelected,
-                    isRecommended
-                  )}`}
-                >
-                  {/* 좌측 텍스트 (단일 선택 전환, 이너 중복 예외 처리) */}
-                  <button
-                    type="button"
-                    onClick={() => handleMultiSelectCardClick('bottom', opt)}
-                    className="min-h-[38px] py-1.5 px-3.5 flex items-center justify-center gap-1.5 active:opacity-80 touch-manipulation cursor-pointer flex-1"
-                    title={
-                      isSelected
-                        ? selection.bottom.length === 1 && !isInnerClothingItem(opt)
-                          ? '최소 1개의 하의가 선택되어야 합니다.'
-                          : '클릭하여 선택 해제'
-                        : `${opt} 선택`
-                    }
-                  >
-                    <span className={isSelected ? 'text-amber-950 font-bold' : 'text-[#0b192c] font-semibold'}>
-                      {opt}
-                    </span>
-                    {isInner && (
-                      <span
-                        className={`text-[9px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
-                          isSelected
-                            ? 'text-sky-900 bg-sky-100 border-sky-300'
-                            : 'text-sky-700 bg-sky-100/80 border-sky-300'
-                        }`}
-                      >
-                        <Zap className="w-2.5 h-2.5 text-sky-500 shrink-0 fill-sky-500" />
-                        <span>내의</span>
-                      </span>
-                    )}
-                    {isRecommended && (
-                      <span
-                        className={`text-[9px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
-                          isSelected
-                            ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
-                            : 'text-emerald-800 bg-emerald-100/90 border-emerald-300'
-                        }`}
-                      >
-                        <Sparkles className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                        <span>추천</span>
-                      </span>
-                    )}
-                    {isCustom && (
-                      <span
-                        className={`text-[9px] font-semibold px-1 py-0.2 rounded border shrink-0 ${
-                          isSelected
-                            ? 'text-amber-900 bg-amber-200/80 border-amber-400'
-                            : 'text-brand-700 bg-brand-50 border-brand-200'
-                        }`}
-                      >
-                        직접선택
-                      </span>
-                    )}
-                  </button>
-
-                  {/* 우측 + 버튼 (레이어드/다중선택 추가 및 해제) */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleMultiSelectIconClick('bottom', opt);
-                    }}
-                    className={`min-h-[38px] px-2.5 py-1.5 flex items-center justify-center border-l transition-colors active:scale-90 touch-manipulation cursor-pointer ${
-                      isSelected
-                        ? 'border-amber-400 bg-amber-200/90 hover:bg-amber-300 text-amber-950'
-                        : 'border-inherit hover:bg-black/5 text-[#0b192c]/70 hover:text-[#0b192c]'
-                    }`}
-                    title={
-                      isSelected
-                        ? selection.bottom.length === 1
-                          ? '최소 1개의 하의가 선택되어야 합니다.'
-                          : '선택 해제'
-                        : `${opt} 레이어드 추가`
-                    }
-                  >
-                    <Plus className={`w-3.5 h-3.5 transition-transform ${isSelected ? 'rotate-45' : ''}`} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 4. 소품 / 액세서리 (다중 선택) */}
-        <div>
-          <div className="flex items-center justify-between mb-2 flex-wrap gap-1">
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                <span>소품 / 액세서리</span>
-                <span className="text-[10px] text-slate-400 font-normal">다중 선택</span>
-              </label>
-              {isItemCustomSelected && (
-                <span className="text-[10px] font-semibold text-brand-700 bg-brand-50 px-1.5 py-0.2 rounded border border-brand-200">
-                  직접 선택
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setModalCategory('items')}
-                className="text-[11px] font-semibold text-brand-600 hover:text-brand-700 flex items-center gap-0.5 underline underline-offset-2"
-              >
-                <span>[전체 보기]</span>
-                <ExternalLink className="w-3 h-3" />
-              </button>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleResetCategory('items')}
-                className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200/80 px-2 py-0.5 rounded-md transition-all active:scale-95 touch-manipulation cursor-pointer border border-slate-200"
-                title="소품 항목 초기화 (추천 기본값으로 복원)"
-              >
-                <RotateCcw className="w-3 h-3 text-slate-500" />
-                <span>초기화</span>
-              </button>
-              <span className="text-xs font-semibold text-brand-700 bg-brand-50 border border-brand-200/60 px-2 py-0.5 rounded-md truncate max-w-[160px]">
-                {selection.items.length > 0 ? `${selection.items.length}개 선택` : '선택 없음'}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {visibleItemOptions.map((opt) => {
-              const isSelected = selection.items.includes(opt);
-              const isCustom = !dynamicOptions.items.includes(opt);
-              const isRecommended = currentRule.recommend.item.includes(opt);
-
-              return (
-                <button
-                  key={opt}
-                  type="button"
-                  onClick={() => handleItemToggle(opt)}
-                  className={`min-h-[38px] py-1.5 px-3.5 text-xs rounded-xl border transition-all duration-150 flex items-center justify-center gap-1.5 active:scale-95 touch-manipulation select-none cursor-pointer ${getItemChipWarmthClasses(
-                    opt,
-                    'items',
-                    isSelected,
-                    isRecommended
-                  )}`}
-                >
-                  <span className={isSelected ? 'text-amber-950 font-bold' : 'text-[#0b192c] font-semibold'}>
-                    {opt}
+        {/* 2. 복장 선택 카테고리 영역 */}
+        <div className="p-5 space-y-6">
+          {/* 1. OUTER */}
+          <div>
+            <div className="flex items-center justify-between mb-2.5 flex-wrap gap-2">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-sm font-bold text-slate-900">외투 (겉옷)</h3>
+                {isOuterCustomSelected && (
+                  <span className="text-[13px] font-semibold text-brand-700">
+                    · 직접 선택
                   </span>
-                  {isRecommended && (
-                    <span
-                      className={`text-[9px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
-                        isSelected
-                          ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
-                          : 'text-emerald-800 bg-emerald-100/90 border-emerald-300'
-                      }`}
-                    >
-                      <Sparkles className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                      <span>추천</span>
-                    </span>
-                  )}
-                  {isCustom && (
-                    <span
-                      className={`text-[9px] font-semibold px-1 py-0.2 rounded border shrink-0 ${
-                        isSelected
-                          ? 'text-amber-900 bg-amber-200/80 border-amber-400'
-                          : 'text-brand-700 bg-brand-50 border-brand-200'
-                      }`}
-                    >
-                      직접선택
-                    </span>
-                  )}
+                )}
+                <button
+                  type="button"
+                  onClick={() => setModalCategory('outer')}
+                  className="text-[13px] font-semibold text-brand-600 hover:text-brand-800 flex items-center gap-0.5 underline underline-offset-2 cursor-pointer"
+                >
+                  <span>전체 보기</span>
+                  <ExternalLink className="w-3 h-3" />
                 </button>
-              );
-            })}
+              </div>
+              <div className="flex items-center gap-2.5 tabular-nums">
+                <span className="text-[13px] font-semibold text-slate-600">
+                  {selection.outer.filter((x) => x && x !== '없음').length}개 선택
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleResetCategory('outer')}
+                  className="flex items-center gap-1 text-[13px] font-semibold text-slate-600 hover:text-slate-900 bg-[#EEF2F7] hover:bg-slate-200/80 px-2.5 py-1 rounded-lg transition-colors duration-150 active:scale-95 touch-manipulation cursor-pointer"
+                  title="외투 항목 초기화 (추천 기본값으로 복원)"
+                >
+                  <RotateCcw className="w-3 h-3 text-slate-500" />
+                  <span>초기화</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {visibleOuterOptions.map((opt) => {
+                const isSelected = selection.outer.includes(opt);
+                const isCustom = !dynamicOptions.outer.includes(opt);
+                const isRecommended = opt === currentRule.recommend.outer;
+
+                return (
+                  <div
+                    key={opt}
+                    className={`inline-flex items-center rounded-xl border text-[13px] transition-colors duration-150 ease-out select-none overflow-hidden ${getItemChipWarmthClasses(
+                      opt,
+                      'outer',
+                      isSelected,
+                      isRecommended
+                    )}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleMultiSelectCardClick('outer', opt)}
+                      className="min-h-[38px] py-1.5 px-3.5 flex items-center justify-center gap-1.5 active:opacity-80 touch-manipulation cursor-pointer flex-1"
+                      title={isSelected ? '클릭하여 선택 해제' : `${opt} 선택`}
+                    >
+                      <span
+                        className={
+                          isSelected ? 'text-amber-950 font-bold' : 'text-[#0b192c] font-semibold'
+                        }
+                      >
+                        {opt}
+                      </span>
+                      {isRecommended && (
+                        <span
+                          className={`text-[11px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
+                            isSelected
+                              ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
+                              : 'text-emerald-800 bg-emerald-100/90 border-emerald-300'
+                          }`}
+                        >
+                          <Sparkles className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                          <span>추천</span>
+                        </span>
+                      )}
+                      {isCustom && (
+                        <span
+                          className={`text-[11px] font-semibold px-1 py-0.2 rounded border shrink-0 ${
+                            isSelected
+                              ? 'text-amber-900 bg-amber-200/80 border-amber-400'
+                              : 'text-brand-700 bg-brand-50 border-brand-200'
+                          }`}
+                        >
+                          직접선택
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleMultiSelectIconClick('outer', opt);
+                      }}
+                      className={`min-h-[38px] px-2.5 py-1.5 flex items-center justify-center border-l transition-colors duration-150 active:scale-90 touch-manipulation cursor-pointer ${
+                        isSelected
+                          ? 'border-amber-400 bg-amber-200/90 hover:bg-amber-300 text-amber-950'
+                          : 'border-inherit hover:bg-black/5 text-[#0b192c]/70 hover:text-[#0b192c]'
+                      }`}
+                      title={isSelected ? '선택 해제' : `${opt} 레이어드 추가`}
+                    >
+                      <Plus
+                        className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                          isSelected ? 'rotate-45' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 2. 상의 */}
+          <div>
+            <div className="flex items-center justify-between mb-2.5 flex-wrap gap-2">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-sm font-bold text-slate-900">상의</h3>
+                {isTopCustomSelected && (
+                  <span className="text-[13px] font-semibold text-brand-700">
+                    · 직접 선택
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setModalCategory('top')}
+                  className="text-[13px] font-semibold text-brand-600 hover:text-brand-800 flex items-center gap-0.5 underline underline-offset-2 cursor-pointer"
+                >
+                  <span>전체 보기</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="flex items-center gap-2.5 tabular-nums">
+                <span className="text-[13px] font-semibold text-slate-600">
+                  {selection.top.length}개 선택
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleResetCategory('top')}
+                  className="flex items-center gap-1 text-[13px] font-semibold text-slate-600 hover:text-slate-900 bg-[#EEF2F7] hover:bg-slate-200/80 px-2.5 py-1 rounded-lg transition-colors duration-150 active:scale-95 touch-manipulation cursor-pointer"
+                  title="상의 항목 초기화 (추천 기본값으로 복원)"
+                >
+                  <RotateCcw className="w-3 h-3 text-slate-500" />
+                  <span>초기화</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {visibleTopOptions.map((opt) => {
+                const isSelected = selection.top.includes(opt);
+                const isCustom = !dynamicOptions.top.includes(opt);
+                const isInner =
+                  isPinnedInnerItem(opt, 'top', temperature) || isInnerClothingItem(opt);
+                const isRecommended = currentRule.recommend.top.includes(opt);
+
+                return (
+                  <div
+                    key={opt}
+                    className={`inline-flex items-center rounded-xl border text-[13px] transition-colors duration-150 ease-out select-none overflow-hidden ${getItemChipWarmthClasses(
+                      opt,
+                      'top',
+                      isSelected,
+                      isRecommended
+                    )}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleMultiSelectCardClick('top', opt)}
+                      className="min-h-[38px] py-1.5 px-3.5 flex items-center justify-center gap-1.5 active:opacity-80 touch-manipulation cursor-pointer flex-1"
+                      title={
+                        isSelected
+                          ? selection.top.length === 1 && !isInnerClothingItem(opt)
+                            ? '최소 1개의 상의가 선택되어야 합니다.'
+                            : '클릭하여 선택 해제'
+                          : `${opt} 선택`
+                      }
+                    >
+                      <span
+                        className={
+                          isSelected ? 'text-amber-950 font-bold' : 'text-[#0b192c] font-semibold'
+                        }
+                      >
+                        {opt}
+                      </span>
+                      {isInner && (
+                        <span
+                          className={`text-[11px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
+                            isSelected
+                              ? 'text-sky-900 bg-sky-100 border-sky-300'
+                              : 'text-sky-800 bg-sky-100/80 border-sky-300'
+                          }`}
+                        >
+                          <Zap className="w-2.5 h-2.5 text-sky-500 shrink-0 fill-sky-500" />
+                          <span>내의</span>
+                        </span>
+                      )}
+                      {isRecommended && (
+                        <span
+                          className={`text-[11px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
+                            isSelected
+                              ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
+                              : 'text-emerald-800 bg-emerald-100/90 border-emerald-300'
+                          }`}
+                        >
+                          <Sparkles className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                          <span>추천</span>
+                        </span>
+                      )}
+                      {isCustom && (
+                        <span
+                          className={`text-[11px] font-semibold px-1 py-0.2 rounded border shrink-0 ${
+                            isSelected
+                              ? 'text-amber-900 bg-amber-200/80 border-amber-400'
+                              : 'text-brand-700 bg-brand-50 border-brand-200'
+                          }`}
+                        >
+                          직접선택
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleMultiSelectIconClick('top', opt);
+                      }}
+                      className={`min-h-[38px] px-2.5 py-1.5 flex items-center justify-center border-l transition-colors duration-150 active:scale-90 touch-manipulation cursor-pointer ${
+                        isSelected
+                          ? 'border-amber-400 bg-amber-200/90 hover:bg-amber-300 text-amber-950'
+                          : 'border-inherit hover:bg-black/5 text-[#0b192c]/70 hover:text-[#0b192c]'
+                      }`}
+                      title={
+                        isSelected
+                          ? selection.top.length === 1
+                            ? '최소 1개의 상의가 선택되어야 합니다.'
+                            : '선택 해제'
+                          : `${opt} 레이어드 추가`
+                      }
+                    >
+                      <Plus
+                        className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                          isSelected ? 'rotate-45' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. 하의 */}
+          <div>
+            <div className="flex items-center justify-between mb-2.5 flex-wrap gap-2">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-sm font-bold text-slate-900">하의</h3>
+                {isBottomCustomSelected && (
+                  <span className="text-[13px] font-semibold text-brand-700">
+                    · 직접 선택
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setModalCategory('bottom')}
+                  className="text-[13px] font-semibold text-brand-600 hover:text-brand-800 flex items-center gap-0.5 underline underline-offset-2 cursor-pointer"
+                >
+                  <span>전체 보기</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="flex items-center gap-2.5 tabular-nums">
+                <span className="text-[13px] font-semibold text-slate-600">
+                  {selection.bottom.length}개 선택
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleResetCategory('bottom')}
+                  className="flex items-center gap-1 text-[13px] font-semibold text-slate-600 hover:text-slate-900 bg-[#EEF2F7] hover:bg-slate-200/80 px-2.5 py-1 rounded-lg transition-colors duration-150 active:scale-95 touch-manipulation cursor-pointer"
+                  title="하의 항목 초기화 (추천 기본값으로 복원)"
+                >
+                  <RotateCcw className="w-3 h-3 text-slate-500" />
+                  <span>초기화</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {visibleBottomOptions.map((opt) => {
+                const isSelected = selection.bottom.includes(opt);
+                const isCustom = !dynamicOptions.bottom.includes(opt);
+                const isInner =
+                  isPinnedInnerItem(opt, 'bottom', temperature) || isInnerClothingItem(opt);
+                const isRecommended = currentRule.recommend.bottom.includes(opt);
+
+                return (
+                  <div
+                    key={opt}
+                    className={`inline-flex items-center rounded-xl border text-[13px] transition-colors duration-150 ease-out select-none overflow-hidden ${getItemChipWarmthClasses(
+                      opt,
+                      'bottom',
+                      isSelected,
+                      isRecommended
+                    )}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleMultiSelectCardClick('bottom', opt)}
+                      className="min-h-[38px] py-1.5 px-3.5 flex items-center justify-center gap-1.5 active:opacity-80 touch-manipulation cursor-pointer flex-1"
+                      title={
+                        isSelected
+                          ? selection.bottom.length === 1 && !isInnerClothingItem(opt)
+                            ? '최소 1개의 하의가 선택되어야 합니다.'
+                            : '클릭하여 선택 해제'
+                          : `${opt} 선택`
+                      }
+                    >
+                      <span
+                        className={
+                          isSelected ? 'text-amber-950 font-bold' : 'text-[#0b192c] font-semibold'
+                        }
+                      >
+                        {opt}
+                      </span>
+                      {isInner && (
+                        <span
+                          className={`text-[11px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
+                            isSelected
+                              ? 'text-sky-900 bg-sky-100 border-sky-300'
+                              : 'text-sky-800 bg-sky-100/80 border-sky-300'
+                          }`}
+                        >
+                          <Zap className="w-2.5 h-2.5 text-sky-500 shrink-0 fill-sky-500" />
+                          <span>내의</span>
+                        </span>
+                      )}
+                      {isRecommended && (
+                        <span
+                          className={`text-[11px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
+                            isSelected
+                              ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
+                              : 'text-emerald-800 bg-emerald-100/90 border-emerald-300'
+                          }`}
+                        >
+                          <Sparkles className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                          <span>추천</span>
+                        </span>
+                      )}
+                      {isCustom && (
+                        <span
+                          className={`text-[11px] font-semibold px-1 py-0.2 rounded border shrink-0 ${
+                            isSelected
+                              ? 'text-amber-900 bg-amber-200/80 border-amber-400'
+                              : 'text-brand-700 bg-brand-50 border-brand-200'
+                          }`}
+                        >
+                          직접선택
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleMultiSelectIconClick('bottom', opt);
+                      }}
+                      className={`min-h-[38px] px-2.5 py-1.5 flex items-center justify-center border-l transition-colors duration-150 active:scale-90 touch-manipulation cursor-pointer ${
+                        isSelected
+                          ? 'border-amber-400 bg-amber-200/90 hover:bg-amber-300 text-amber-950'
+                          : 'border-inherit hover:bg-black/5 text-[#0b192c]/70 hover:text-[#0b192c]'
+                      }`}
+                      title={
+                        isSelected
+                          ? selection.bottom.length === 1
+                            ? '최소 1개의 하의가 선택되어야 합니다.'
+                            : '선택 해제'
+                          : `${opt} 레이어드 추가`
+                      }
+                    >
+                      <Plus
+                        className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                          isSelected ? 'rotate-45' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 4. 소품 / 액세서리 */}
+          <div>
+            <div className="flex items-center justify-between mb-2.5 flex-wrap gap-2">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-sm font-bold text-slate-900">소품 / 액세서리</h3>
+                {isItemCustomSelected && (
+                  <span className="text-[13px] font-semibold text-brand-700">
+                    · 직접 선택
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setModalCategory('items')}
+                  className="text-[13px] font-semibold text-brand-600 hover:text-brand-800 flex items-center gap-0.5 underline underline-offset-2 cursor-pointer"
+                >
+                  <span>전체 보기</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="flex items-center gap-2.5 tabular-nums">
+                <span className="text-[13px] font-semibold text-slate-600">
+                  {selection.items.length > 0 ? `${selection.items.length}개 선택` : '선택 없음'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleResetCategory('items')}
+                  className="flex items-center gap-1 text-[13px] font-semibold text-slate-600 hover:text-slate-900 bg-[#EEF2F7] hover:bg-slate-200/80 px-2.5 py-1 rounded-lg transition-colors duration-150 active:scale-95 touch-manipulation cursor-pointer"
+                  title="소품 항목 초기화 (추천 기본값으로 복원)"
+                >
+                  <RotateCcw className="w-3 h-3 text-slate-500" />
+                  <span>초기화</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {visibleItemOptions.map((opt) => {
+                const isSelected = selection.items.includes(opt);
+                const isCustom = !dynamicOptions.items.includes(opt);
+                const isRecommended = currentRule.recommend.item.includes(opt);
+
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => handleItemToggle(opt)}
+                    className={`min-h-[38px] py-1.5 px-3.5 text-[13px] rounded-xl border transition-colors duration-150 ease-out flex items-center justify-center gap-1.5 active:scale-95 touch-manipulation select-none cursor-pointer ${getItemChipWarmthClasses(
+                      opt,
+                      'items',
+                      isSelected,
+                      isRecommended
+                    )}`}
+                  >
+                    <span
+                      className={
+                        isSelected ? 'text-amber-950 font-bold' : 'text-[#0b192c] font-semibold'
+                      }
+                    >
+                      {opt}
+                    </span>
+                    {isRecommended && (
+                      <span
+                        className={`text-[11px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-0.5 shrink-0 ${
+                          isSelected
+                            ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
+                            : 'text-emerald-800 bg-emerald-100/90 border-emerald-300'
+                        }`}
+                      >
+                        <Sparkles className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                        <span>추천</span>
+                      </span>
+                    )}
+                    {isCustom && (
+                      <span
+                        className={`text-[11px] font-semibold px-1 py-0.2 rounded border shrink-0 ${
+                          isSelected
+                            ? 'text-amber-900 bg-amber-200/80 border-amber-400'
+                            : 'text-brand-700 bg-brand-50 border-brand-200'
+                        }`}
+                      >
+                        직접선택
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
-      </div>
-      </div>
 
-      {/* 실시간 선택 조합 요약 카드 ('현재 코디' 요약: ITEM 소품 항목 통과 시 게이지 고정이 해제되며 노출) */}
-      <div className="p-4 bg-white rounded-2xl shadow-xs border border-slate-200/90 text-xs text-slate-700 space-y-2">
-        {/* 첫 번째 줄: 현재 옷차림 상태 (직관적 보온 상태 및 편차 수치 노출) */}
-        <div className="flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-slate-200/60">
-          <div className="flex items-center gap-1.5 font-bold text-slate-800">
-            <Shirt className="w-4 h-4 text-brand-600 shrink-0" />
-            <span>현재 옷차림 보온 상태:</span>
-            <span className={`${relativeStatus.badgeStyle} px-2 py-0.5 rounded-md text-xs`}>
+        {/* 3. 실시간 선택 조합 요약 (통합 카드 하단 디바이더 섹션) */}
+        <div className="p-5 bg-[#F8FAFC]/80 text-sm text-slate-700 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 font-bold text-slate-900">
+              <Shirt className="w-4 h-4 text-brand-600 shrink-0" />
+              <span>선택한 옷차림 보온 상태</span>
+            </div>
+            <span className={`${relativeStatus.badgeStyle} px-2.5 py-0.5 rounded-lg text-[13px] tabular-nums`}>
               {relativeStatus.badgeText}
               {relativeStatus.diff !== 0 && (
-                <span className="ml-1 font-extrabold opacity-95">
+                <span className="ml-1 font-extrabold">
                   ({relativeStatus.diff > 0 ? `+${relativeStatus.diff}` : relativeStatus.diff}°C)
                 </span>
               )}
             </span>
           </div>
-        </div>
 
-        {/* 선택된 카테고리 목록 (미선택 카테고리 줄은 조건부로 아예 미렌더링, 최대 4줄) */}
-        <div className="space-y-1 text-slate-700 pl-1 font-medium">
-          {selection.outer && selection.outer.filter((x) => x && x !== '없음').length > 0 && (
-            <div className="flex items-start gap-2">
-              <span className="font-semibold text-slate-500 w-10 shrink-0">외투:</span>
-              <span className="font-semibold text-slate-900">
-                {selection.outer.filter((x) => x && x !== '없음').join(', ')}
-              </span>
-            </div>
-          )}
-          {selection.top && selection.top.length > 0 && (
-            <div className="flex items-start gap-2">
-              <span className="font-semibold text-slate-500 w-10 shrink-0">상의:</span>
-              <span className="font-semibold text-slate-900">{selection.top.join(', ')}</span>
-            </div>
-          )}
-          {selection.bottom && selection.bottom.length > 0 && (
-            <div className="flex items-start gap-2">
-              <span className="font-semibold text-slate-500 w-10 shrink-0">하의:</span>
-              <span className="font-semibold text-slate-900">{selection.bottom.join(', ')}</span>
-            </div>
-          )}
-          {selection.items && selection.items.length > 0 && (
-            <div className="flex items-start gap-2">
-              <span className="font-semibold text-slate-500 w-10 shrink-0">소품:</span>
-              <span className="font-semibold text-slate-900">{selection.items.join(', ')}</span>
-            </div>
-          )}
+          <div className="space-y-1 text-[13px] text-slate-700 font-medium">
+            {selection.outer && selection.outer.filter((x) => x && x !== '없음').length > 0 && (
+              <div className="flex items-start gap-2">
+                <span className="font-semibold text-slate-500 w-10 shrink-0">외투</span>
+                <span className="font-semibold text-slate-900">
+                  {selection.outer.filter((x) => x && x !== '없음').join(', ')}
+                </span>
+              </div>
+            )}
+            {selection.top && selection.top.length > 0 && (
+              <div className="flex items-start gap-2">
+                <span className="font-semibold text-slate-500 w-10 shrink-0">상의</span>
+                <span className="font-semibold text-slate-900">{selection.top.join(', ')}</span>
+              </div>
+            )}
+            {selection.bottom && selection.bottom.length > 0 && (
+              <div className="flex items-start gap-2">
+                <span className="font-semibold text-slate-500 w-10 shrink-0">하의</span>
+                <span className="font-semibold text-slate-900">{selection.bottom.join(', ')}</span>
+              </div>
+            )}
+            {selection.items && selection.items.length > 0 && (
+              <div className="flex items-start gap-2">
+                <span className="font-semibold text-slate-500 w-10 shrink-0">소품</span>
+                <span className="font-semibold text-slate-900">{selection.items.join(', ')}</span>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 5. [모든 항목 보기] 카탈로그 모달 */}
+      {/* [모든 항목 보기] 카탈로그 모달 (동적 로드) */}
       {modalCategory && (
         <AllItemsModal
           isOpen={true}
@@ -1119,6 +1127,8 @@ export const OutfitSelector: React.FC<OutfitSelectorProps> = ({
           currentTemp={temperature}
         />
       )}
-    </div>
+    </section>
   );
-};
+});
+
+OutfitSelector.displayName = 'OutfitSelector';

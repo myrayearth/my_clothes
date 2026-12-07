@@ -3,21 +3,30 @@
 @tailwind utilities;
 
 :root {
-  --background: #f8fafc;
+  --background: #f4f6fa;
+  --surface: #ffffff;
+  --surface-subtle: #eef2f7;
   --foreground: #0f172a;
+  --muted: #475569;
+  --accent: #1d63ed;
 }
 
 body {
   color: var(--foreground);
   background: var(--background);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* 커스텀 스크롤바 */
 .scrollbar-thin::-webkit-scrollbar {
   height: 6px;
+  width: 6px;
 }
 .scrollbar-thin::-webkit-scrollbar-track {
   background: transparent;
@@ -25,4 +34,280 @@ body {
 .scrollbar-thin::-webkit-scrollbar-thumb {
   background-color: #cbd5e1;
   border-radius: 9999px;
+}
+
+/* 경량 진입 애니메이션 */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-scale-in {
+  animation: scaleIn 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* =========================================================================
+   날씨 아이콘 통합 애니메이션 (SVG 필터 없이 GPU transform/opacity만 사용)
+   ========================================================================= */
+@keyframes awi-sun-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes awi-sun-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes awi-moon-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-2.5px) rotate(3deg);
+  }
+}
+
+@keyframes awi-star-twinkle {
+  0%,
+  100% {
+    transform: scale(0.55);
+    opacity: 0.25;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+}
+
+@keyframes awi-cloud-drift-front {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(2.5px, -1.5px, 0);
+  }
+}
+
+@keyframes awi-cloud-drift-back {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-2px, -1px, 0);
+  }
+}
+
+@keyframes awi-fog-drift-right {
+  0%,
+  100% {
+    transform: translate3d(-3px, 0, 0);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(3px, 0, 0);
+    opacity: 0.9;
+  }
+}
+
+@keyframes awi-fog-drift-left {
+  0%,
+  100% {
+    transform: translate3d(3px, 0, 0);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(-3px, 0, 0);
+    opacity: 0.5;
+  }
+}
+
+@keyframes awi-raindrop-fall {
+  0% {
+    transform: translate3d(3px, -8px, 0);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-4px, 14px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes awi-snowflake-fall {
+  0% {
+    transform: translate3d(0, -6px, 0) rotate(0deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  50% {
+    transform: translate3d(2.5px, 5px, 0) rotate(180deg);
+  }
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(-2px, 15px, 0) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+@keyframes awi-bolt-flash {
+  0%,
+  82%,
+  94%,
+  100% {
+    opacity: 0.15;
+    transform: scale(0.95);
+  }
+  83%,
+  89%,
+  91% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  86% {
+    opacity: 0.3;
+  }
+}
+
+.awi-animated .anim-sun-rays {
+  transform-origin: 32px 32px;
+  animation: awi-sun-spin 14s linear infinite;
+}
+.awi-animated .anim-sun-core {
+  transform-origin: 32px 32px;
+  animation: awi-sun-pulse 3s ease-in-out infinite;
+}
+.awi-animated .anim-sun-partly-rays {
+  transform-origin: 24px 24px;
+  animation: awi-sun-spin 16s linear infinite;
+}
+.awi-animated .anim-sun-partly-core {
+  transform-origin: 24px 24px;
+  animation: awi-sun-pulse 3.5s ease-in-out infinite;
+}
+.awi-animated .anim-moon {
+  transform-origin: 32px 32px;
+  animation: awi-moon-float 4s ease-in-out infinite;
+}
+.awi-animated .anim-star-1 {
+  transform-origin: 46px 18px;
+  animation: awi-star-twinkle 2s ease-in-out infinite;
+}
+.awi-animated .anim-star-2 {
+  transform-origin: 18px 42px;
+  animation: awi-star-twinkle 2.8s ease-in-out infinite 0.7s;
+}
+.awi-animated .anim-cloud-front {
+  animation: awi-cloud-drift-front 3.6s ease-in-out infinite;
+}
+.awi-animated .anim-cloud-back {
+  animation: awi-cloud-drift-back 4.5s ease-in-out infinite;
+}
+.awi-animated .anim-fog-1 {
+  animation: awi-fog-drift-right 3.2s ease-in-out infinite;
+}
+.awi-animated .anim-fog-2 {
+  animation: awi-fog-drift-left 2.6s ease-in-out infinite 0.3s;
+}
+.awi-animated .anim-fog-3 {
+  animation: awi-fog-drift-right 3.8s ease-in-out infinite 0.6s;
+}
+.awi-animated .anim-rain-1 {
+  animation: awi-raindrop-fall 1.05s cubic-bezier(0.4, 0, 0.8, 0.8) infinite;
+}
+.awi-animated .anim-rain-2 {
+  animation: awi-raindrop-fall 1.05s cubic-bezier(0.4, 0, 0.8, 0.8) infinite 0.35s;
+}
+.awi-animated .anim-rain-3 {
+  animation: awi-raindrop-fall 1.05s cubic-bezier(0.4, 0, 0.8, 0.8) infinite 0.7s;
+}
+.awi-animated .anim-snow-1 {
+  animation: awi-snowflake-fall 2.2s ease-in-out infinite;
+}
+.awi-animated .anim-snow-2 {
+  animation: awi-snowflake-fall 2.5s ease-in-out infinite 0.7s;
+}
+.awi-animated .anim-snow-3 {
+  animation: awi-snowflake-fall 2.3s ease-in-out infinite 1.4s;
+}
+.awi-animated .anim-lightning {
+  transform-origin: 32px 38px;
+  animation: awi-bolt-flash 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .awi-animated .anim-sun-rays,
+  .awi-animated .anim-sun-core,
+  .awi-animated .anim-sun-partly-rays,
+  .awi-animated .anim-sun-partly-core,
+  .awi-animated .anim-moon,
+  .awi-animated .anim-star-1,
+  .awi-animated .anim-star-2,
+  .awi-animated .anim-cloud-front,
+  .awi-animated .anim-cloud-back,
+  .awi-animated .anim-fog-1,
+  .awi-animated .anim-fog-2,
+  .awi-animated .anim-fog-3,
+  .awi-animated .anim-rain-1,
+  .awi-animated .anim-rain-2,
+  .awi-animated .anim-rain-3,
+  .awi-animated .anim-snow-1,
+  .awi-animated .anim-snow-2,
+  .awi-animated .anim-snow-3,
+  .awi-animated .anim-lightning {
+    animation: none !important;
+  }
+
+  .animate-fade-in,
+  .animate-scale-in {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
 }

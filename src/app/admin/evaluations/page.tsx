@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { AdminGuard } from '@/components/auth/AdminGuard';
 import {
   fetchTemperatureEvaluations,
@@ -15,18 +16,14 @@ import { formatScoreTemp } from '@/lib/matcher';
 import { getOutfitRuleByTemperature } from '@/lib/outfit';
 import { calculateTotalInsulation } from '@/lib/insulation';
 import {
-  Shirt,
   Thermometer,
   ShieldCheck,
   RefreshCw,
   Search,
-  Filter,
   Plus,
   Trash2,
   Edit2,
   ArrowLeft,
-  Calendar,
-  Clock,
   MapPin,
   Smile,
   Coffee,
@@ -36,15 +33,22 @@ import {
   AlertCircle,
   BarChart3,
   Layers,
-  ChevronDown,
   X,
   Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 import outfitRulesData from '@/data/outfitRules.json';
 import { OutfitRuleStep } from '@/types/outfit';
 import { isDiscontinuedItem, parseOuterItems } from '@/lib/dataMigration';
-import { EvaluationEditModal } from '@/components/outfit/EvaluationEditModal';
+
+const EvaluationEditModal = dynamic(
+  () => import('@/components/outfit/EvaluationEditModal').then((m) => m.EvaluationEditModal),
+  { ssr: false }
+);
+
+const PAGE_SIZE = 30;
 
 // outfitRules.json 11단계 룰셋 데이터로부터 동적 매핑 생성 (하드코딩 제거 및 일원화)
 const outfitRules = outfitRulesData as OutfitRuleStep[];
@@ -93,9 +97,11 @@ function EvaluationsDashboardContent() {
 
   // 검색 및 필터 상태
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [filterScore, setFilterScore] = useState<string>('all');
   const [filterCondition, setFilterCondition] = useState<string>('all');
   const [filterTempTier, setFilterTempTier] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState<number>(1);
 
   // 모달 상태
   const [editingItem, setEditingItem] = useState<TemperatureEvaluation | null>(null);
@@ -136,12 +142,11 @@ function EvaluationsDashboardContent() {
     }
   }, [actionSuccessMsg]);
 
-  // 필터링된 평가 데이터 목록
+  // 필터링된 평가 데이터 목록 (검색어 지연 처리로 타이핑 반응성 유지)
   const filteredEvaluations = useMemo(() => {
+    const q = deferredSearchQuery.trim().toLowerCase();
     return evaluations.filter((item) => {
-      // 1. 텍스트 검색 (사용자명, 위치, 메모, 복장)
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
+      if (q) {
         const matchUser = item.user_name.toLowerCase().includes(q);
         const matchLoc = item.location_name.toLowerCase().includes(q);
         const matchMemo = (item.memo || '').toLowerCase().includes(q);
@@ -153,17 +158,14 @@ function EvaluationsDashboardContent() {
         }
       }
 
-      // 2. 점수 필터
       if (filterScore === 'cold' && item.score >= 0) return false;
       if (filterScore === 'perfect' && item.score !== 0) return false;
       if (filterScore === 'warm' && item.score <= 0) return false;
 
-      // 3. 컨디션 필터
       if (filterCondition !== 'all' && item.condition !== filterCondition) {
         return false;
       }
 
-      // 4. 기온 구간 필터 (outfitRules.json 직접 연동 11단계 룰셋)
       if (filterTempTier !== 'all') {
         if (getOutfitRuleByTemperature(item.target_temp).label !== filterTempTier) {
           return false;
@@ -172,7 +174,18 @@ function EvaluationsDashboardContent() {
 
       return true;
     });
-  }, [evaluations, searchQuery, filterScore, filterCondition, filterTempTier]);
+  }, [evaluations, deferredSearchQuery, filterScore, filterCondition, filterTempTier]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [deferredSearchQuery, filterScore, filterCondition, filterTempTier, evaluations]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredEvaluations.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedEvaluations = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredEvaluations.slice(start, start + PAGE_SIZE);
+  }, [filteredEvaluations, safePage]);
 
   // KPI 통계 계산
   const stats = useMemo(() => {
@@ -210,22 +223,31 @@ function EvaluationsDashboardContent() {
     };
   }, [evaluations]);
 
-  // 기온 구간별 분포 통계 (outfitRules.json 연동 11단계 룰셋)
+  // 기온 구간별 분포 통계 (1회 순회 Map 사전 집계)
   const tierDistribution = useMemo(() => {
+    const tierMap = new Map<string, { count: number; scoreSum: number }>();
+    for (const item of evaluations) {
+      const label = getOutfitRuleByTemperature(item.target_temp).label;
+      const prev = tierMap.get(label);
+      if (prev) {
+        prev.count += 1;
+        prev.scoreSum += item.score;
+      } else {
+        tierMap.set(label, { count: 1, scoreSum: item.score });
+      }
+    }
+
+    const total = evaluations.length;
     return TEMP_TIERS.map((tier) => {
-      const itemsInTier = evaluations.filter(
-        (e) => getOutfitRuleByTemperature(e.target_temp).label === tier.label
-      );
-      const count = itemsInTier.length;
+      const bucket = tierMap.get(tier.label);
+      const count = bucket?.count ?? 0;
       const avgOffset =
-        count > 0
-          ? (itemsInTier.reduce((acc, cur) => acc + cur.score, 0) / count).toFixed(1)
-          : '0.0';
+        count > 0 && bucket ? (bucket.scoreSum / count).toFixed(1) : '0.0';
       return {
         ...tier,
         count,
         avgOffset,
-        percentage: evaluations.length > 0 ? Math.round((count / evaluations.length) * 100) : 0,
+        percentage: total > 0 ? Math.round((count / total) * 100) : 0,
       };
     });
   }, [evaluations]);
@@ -301,57 +323,53 @@ function EvaluationsDashboardContent() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
+    <div className="min-h-screen bg-[#F4F6FA] text-slate-800">
       {/* 1. 상단 네비게이션 헤더 */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-2xs">
+      <header className="bg-white/[0.97] border-b border-slate-200/90 sticky top-0 z-20 shadow-sm">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Link
               href="/"
-              className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-all"
+              className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors duration-150"
               title="메인 홈으로 이동"
             >
               <ArrowLeft className="w-5 h-5" />
             </Link>
-            <div className="flex items-center gap-2">
-              <div className="p-2 bg-gradient-to-tr from-blue-600 to-indigo-600 text-white rounded-xl shadow-xs">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-brand-600 text-white rounded-xl shadow-sm">
                 <BarChart3 className="w-5 h-5" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
-                    온도별 평가 데이터 관리
-                  </h1>
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">
-                    RBAC Admin
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  기온 체감 피드백 분석 및 데이터베이스(RLS) 제어
+                <h1 className="text-lg font-extrabold tracking-[-0.02em] text-slate-900 leading-tight">
+                  온도별 평가 데이터 관리
+                </h1>
+                <p className="text-[13px] text-slate-600">
+                  기온 체감 피드백 분석 및 데이터베이스 제어
                 </p>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2 self-end sm:self-center">
-            {/* 관리자 이메일 뱃지 */}
-            <div className="hidden md:flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-semibold">
+            <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-[13px] font-semibold">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
               <span>{ADMIN_EMAIL}</span>
             </div>
 
             <button
+              type="button"
               onClick={loadData}
               disabled={isLoading}
-              className="flex items-center gap-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-all disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#EEF2F7] hover:bg-slate-200/80 text-slate-800 text-[13px] font-semibold rounded-xl transition-colors duration-150 disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
               <span>새로고침</span>
             </button>
 
             <button
+              type="button"
               onClick={() => setIsAddModalOpen(true)}
-              className="flex items-center gap-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl transition-all shadow-xs"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white text-[13px] font-semibold rounded-xl transition-colors duration-150 shadow-sm cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>평가 수동 등록</span>
@@ -363,7 +381,7 @@ function EvaluationsDashboardContent() {
       {/* 액션 성공 메시지 알림 */}
       {actionSuccessMsg && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
-          <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-2xl flex items-center gap-2 shadow-xs">
+          <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-[13px] font-semibold rounded-2xl flex items-center gap-2 shadow-sm animate-fade-in">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{actionSuccessMsg}</span>
           </div>
@@ -373,7 +391,7 @@ function EvaluationsDashboardContent() {
       {/* 에러 알림 */}
       {error && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
-          <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-2xl flex items-start gap-2 shadow-xs">
+          <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 text-[13px] rounded-2xl flex items-start gap-2 shadow-sm">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             <div>
               <p className="font-bold">데이터를 불러오지 못했습니다 (Supabase RLS 검증):</p>
@@ -386,25 +404,25 @@ function EvaluationsDashboardContent() {
       {/* 대시보드 메인 본문 */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* 2. 상단 KPI 통계 요약 카드 4종 */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
-            <div className="flex items-center justify-between text-slate-500 mb-1">
-              <span className="text-xs font-medium">총 누적 평가</span>
-              <Layers className="w-4 h-4 text-blue-500" />
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-card">
+            <div className="flex items-center justify-between text-slate-600 mb-1">
+              <span className="text-[13px] font-medium">총 누적 평가</span>
+              <Layers className="w-4 h-4 text-brand-600" />
             </div>
             <div className="text-2xl font-black text-slate-900">{stats.total}건</div>
-            <p className="text-[11px] text-slate-400 mt-1">Supabase DB 실시간 동기화</p>
+            <p className="text-xs text-slate-500 mt-1">Supabase DB 실시간 동기화</p>
           </div>
 
-          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
-            <div className="flex items-center justify-between text-slate-500 mb-1">
-              <span className="text-xs font-medium">평균 체감 편차</span>
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-card">
+            <div className="flex items-center justify-between text-slate-600 mb-1">
+              <span className="text-[13px] font-medium">평균 체감 편차</span>
               <Thermometer className="w-4 h-4 text-indigo-500" />
             </div>
             <div className="text-2xl font-black text-slate-900">
               {stats.avgScore > 0 ? `+${stats.avgScore}` : stats.avgScore}°C
             </div>
-            <p className="text-[11px] text-slate-400 mt-1">
+            <p className="text-xs text-slate-500 mt-1">
               {stats.avgScore === 0
                 ? '완벽한 적정 기온대'
                 : stats.avgScore < 0
@@ -413,78 +431,79 @@ function EvaluationsDashboardContent() {
             </p>
           </div>
 
-          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
-            <div className="flex items-center justify-between text-slate-500 mb-1">
-              <span className="text-xs font-medium">적정(0°C) 평가율</span>
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-card">
+            <div className="flex items-center justify-between text-slate-600 mb-1">
+              <span className="text-[13px] font-medium">적정(0°C) 평가율</span>
               <CheckCircle2 className="w-4 h-4 text-emerald-500" />
             </div>
             <div className="text-2xl font-black text-emerald-600">{stats.perfectRate}%</div>
-            <p className="text-[11px] text-slate-400 mt-1">
+            <p className="text-xs text-slate-500 mt-1">
               {stats.perfectCount}건 적정 만족
             </p>
           </div>
 
-          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
-            <div className="flex items-center justify-between text-slate-500 mb-1">
-              <span className="text-xs font-medium">추움 vs 더움 비율</span>
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-card">
+            <div className="flex items-center justify-between text-slate-600 mb-1">
+              <span className="text-[13px] font-medium">추움 vs 더움 비율</span>
               <Activity className="w-4 h-4 text-amber-500" />
             </div>
             <div className="text-2xl font-black text-slate-900">
-              <span className="text-blue-600">{stats.coldCount}</span>
+              <span className="text-brand-600">{stats.coldCount}</span>
               <span className="text-slate-300 mx-1">:</span>
               <span className="text-amber-600">{stats.warmCount}</span>
             </div>
-            <p className="text-[11px] text-slate-400 mt-1">파랑: 춥다고 평가 / 주황: 덥다고 평가</p>
+            <p className="text-xs text-slate-500 mt-1">파랑: 추움 / 주황: 더움</p>
           </div>
         </section>
 
         {/* 3. 기온 구간별 체감 평가 차트 & 분포 분석 (11단계 룰셋) */}
-        <section className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-4">
+        <section className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-card space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <BarChart3 className="w-4 h-4 text-blue-600" />
-                <span>11단계 기온 구간별 체감 평가 분포 차트</span>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-brand-600" />
+                <span>11단계 기온 구간별 체감 평가 분포</span>
               </h2>
-              <p className="text-xs text-slate-500">
-                5°C 단위 11단계 기온 구간별 누적 평가 건수와 평균 체감 오차(°C)를 실시간 분석합니다.
+              <p className="text-[13px] text-slate-600 mt-0.5">
+                5°C 단위 11단계 기온 구간별 누적 평가 건수와 평균 체감 오차(°C)입니다.
               </p>
             </div>
-            <span className="text-xs text-slate-400">총 {stats.total}개 평가 기반</span>
+            <span className="text-[13px] font-medium text-slate-500 tabular-nums">
+              총 {stats.total}개 평가 기반
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-1 tabular-nums">
             {tierDistribution.map((tier) => (
               <div
                 key={tier.label}
-                className={`p-3.5 rounded-xl border transition-all ${
+                className={`p-3.5 rounded-xl border transition-colors duration-150 ${
                   tier.count > 0
-                    ? 'bg-slate-50/80 border-slate-200 hover:border-blue-300'
-                    : 'bg-slate-50/40 border-slate-100 opacity-60'
+                    ? 'bg-[#F8FAFC] border-slate-200 hover:border-brand-300'
+                    : 'bg-slate-50/50 border-slate-100 opacity-65'
                 }`}
               >
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-bold text-slate-800">{tier.label}</span>
-                  <span className="text-[11px] font-semibold text-slate-500">{tier.count}건</span>
+                  <span className="text-[13px] font-bold text-slate-900">{tier.label}</span>
+                  <span className="text-xs font-semibold text-slate-600">{tier.count}건</span>
                 </div>
-                <p className="text-[11px] text-slate-400 truncate mb-2">{tier.desc}</p>
+                <p className="text-xs text-slate-500 truncate mb-2">{tier.desc}</p>
 
-                {/* 프로그레스 바 */}
                 <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
                   <div
-                    className="bg-blue-600 h-full rounded-full transition-all duration-500"
+                    className="bg-brand-600 h-full rounded-full transition-[width] duration-300 ease-out"
                     style={{ width: `${tier.percentage}%` }}
                   />
                 </div>
 
-                <div className="flex items-center justify-between mt-2 text-[11px]">
+                <div className="flex items-center justify-between mt-2 text-xs">
                   <span className="text-slate-500">평균 오차</span>
                   <span
                     className={`font-bold ${
                       Number(tier.avgOffset) === 0
                         ? 'text-emerald-600'
                         : Number(tier.avgOffset) < 0
-                        ? 'text-blue-600'
+                        ? 'text-brand-600'
                         : 'text-amber-600'
                     }`}
                   >
@@ -497,33 +516,32 @@ function EvaluationsDashboardContent() {
         </section>
 
         {/* 4. 검색 & 다중 필터 컨트롤 바 */}
-        <section className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-2xs space-y-3">
+        <section className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-card space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-            {/* 검색창 */}
             <div className="relative lg:col-span-2">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 placeholder="사용자명, 위치, 메모, 복장 검색..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                className="w-full pl-9 pr-8 py-2 text-[13px] bg-[#F8FAFC] hover:bg-[#EEF2F7] focus:bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-colors duration-150"
               />
               {searchQuery && (
                 <button
+                  type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
-            {/* 11단계 기온 구간 필터 */}
             <select
               value={filterTempTier}
               onChange={(e) => setFilterTempTier(e.target.value)}
-              className="py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-blue-500 text-slate-700"
+              className="py-2 px-3 text-[13px] bg-[#F8FAFC] border border-slate-200 rounded-xl outline-none focus:border-brand-500 text-slate-800"
             >
               <option value="all">기온 구간: 전체 (11단계)</option>
               {TEMP_TIERS.map((tier) => (
@@ -533,11 +551,10 @@ function EvaluationsDashboardContent() {
               ))}
             </select>
 
-            {/* 체감 점수 필터 */}
             <select
               value={filterScore}
               onChange={(e) => setFilterScore(e.target.value)}
-              className="py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-blue-500 text-slate-700"
+              className="py-2 px-3 text-[13px] bg-[#F8FAFC] border border-slate-200 rounded-xl outline-none focus:border-brand-500 text-slate-800"
             >
               <option value="all">체감 평가: 전체</option>
               <option value="perfect">✨ 적정 (0°C)</option>
@@ -545,11 +562,10 @@ function EvaluationsDashboardContent() {
               <option value="warm">🥵 더움 (+1°C ~ +5°C)</option>
             </select>
 
-            {/* 컨디션 필터 */}
             <select
               value={filterCondition}
               onChange={(e) => setFilterCondition(e.target.value)}
-              className="py-2 px-3 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-blue-500 text-slate-700"
+              className="py-2 px-3 text-[13px] bg-[#F8FAFC] border border-slate-200 rounded-xl outline-none focus:border-brand-500 text-slate-800"
             >
               <option value="all">컨디션: 전체</option>
               <option value="정상">정상</option>
@@ -559,19 +575,24 @@ function EvaluationsDashboardContent() {
             </select>
           </div>
 
-          <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+          <div className="flex items-center justify-between text-[13px] text-slate-600 pt-1 tabular-nums">
             <span>
-              필터 결과: <strong>{filteredEvaluations.length}</strong>건 (전체 {evaluations.length}건)
+              필터 결과 <strong className="text-slate-900">{filteredEvaluations.length}</strong>건 (전체{' '}
+              {evaluations.length}건)
             </span>
-            {(searchQuery || filterScore !== 'all' || filterCondition !== 'all' || filterTempTier !== 'all') && (
+            {(searchQuery ||
+              filterScore !== 'all' ||
+              filterCondition !== 'all' ||
+              filterTempTier !== 'all') && (
               <button
+                type="button"
                 onClick={() => {
                   setSearchQuery('');
                   setFilterScore('all');
                   setFilterCondition('all');
                   setFilterTempTier('all');
                 }}
-                className="text-blue-600 hover:underline font-semibold"
+                className="text-brand-600 hover:underline font-semibold cursor-pointer"
               >
                 필터 초기화
               </button>
@@ -579,22 +600,22 @@ function EvaluationsDashboardContent() {
           </div>
         </section>
 
-        {/* 5. 평가 데이터 인터랙티브 테이블 */}
-        <section className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
+        {/* 5. 평가 데이터 인터랙티브 테이블 (페이지당 30건 렌더링) */}
+        <section className="bg-white rounded-2xl border border-slate-200/90 shadow-card overflow-hidden">
           <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-              <Thermometer className="w-4 h-4 text-blue-600" />
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Thermometer className="w-4 h-4 text-brand-600" />
               <span>평가 데이터 내역</span>
             </h2>
-            <span className="text-[11px] px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-md font-bold">
-              RLS Read/Write 허용 (관리자 전용)
+            <span className="text-[13px] text-slate-500 font-medium tabular-nums">
+              페이지 {safePage} / {totalPages}
             </span>
           </div>
 
           <div className="overflow-x-auto scrollbar-thin">
             <table className="w-full min-w-[860px] text-left text-xs border-collapse">
               <thead>
-                <tr className="bg-slate-50/80 text-slate-600 font-bold border-b border-slate-200/80">
+                <tr className="bg-[#F8FAFC] text-slate-700 font-bold border-b border-slate-200/90">
                   <th className="py-3 px-4 whitespace-nowrap">작성일시</th>
                   <th className="py-3 px-4 whitespace-nowrap">사용자</th>
                   <th className="py-3 px-4 whitespace-nowrap">위치</th>
@@ -603,7 +624,7 @@ function EvaluationsDashboardContent() {
                   <th className="py-3 px-4 whitespace-nowrap">체감 평가</th>
                   <th className="py-3 px-4 whitespace-nowrap">컨디션</th>
                   <th className="py-3 px-4 min-w-[140px] max-w-[200px]">메모</th>
-                  <th className="py-3 px-4 text-center sticky right-0 bg-slate-50/95 backdrop-blur-xs shadow-[-6px_0_12px_rgba(0,0,0,0.06)] min-w-[105px] w-[105px] z-10">
+                  <th className="py-3 px-4 text-center sticky right-0 bg-[#F8FAFC] border-l border-slate-200/80 min-w-[105px] w-[105px] z-10">
                     관리
                   </th>
                 </tr>
@@ -611,22 +632,22 @@ function EvaluationsDashboardContent() {
               <tbody className="divide-y divide-slate-100 text-slate-700">
                 {isLoading ? (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center text-slate-400">
-                      <Loader2 className="w-6 h-6 animate-spin mx-auto text-blue-600 mb-2" />
+                    <td colSpan={9} className="py-12 text-center text-slate-500">
+                      <Loader2 className="w-6 h-6 animate-spin mx-auto text-brand-600 mb-2" />
                       <span>평가 데이터를 불러오는 중...</span>
                     </td>
                   </tr>
-                ) : filteredEvaluations.length === 0 ? (
+                ) : paginatedEvaluations.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center text-slate-400">
+                    <td colSpan={9} className="py-12 text-center text-slate-500">
                       조회된 평가 데이터가 없습니다.
                     </td>
                   </tr>
                 ) : (
-                  filteredEvaluations.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/70 transition-colors group">
+                  paginatedEvaluations.map((item) => (
+                    <tr key={item.id} className="hover:bg-[#F8FAFC] transition-colors duration-150 group">
                       {/* 작성일시 */}
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-500 font-mono text-[11px]">
+                      <td className="py-3 px-4 whitespace-nowrap text-slate-600 tabular-nums text-xs">
                         {new Date(item.created_at).toLocaleString('ko-KR', {
                           month: '2-digit',
                           day: '2-digit',
@@ -641,7 +662,7 @@ function EvaluationsDashboardContent() {
                       </td>
 
                       {/* 위치 */}
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-500">
+                      <td className="py-3 px-4 whitespace-nowrap text-slate-600">
                         <span className="flex items-center gap-1">
                           <MapPin className="w-3 h-3 text-slate-400" />
                           <span className="truncate max-w-[120px]">{item.location_name}</span>
@@ -649,35 +670,35 @@ function EvaluationsDashboardContent() {
                       </td>
 
                       {/* 기온 / 체감 및 11단계 구간 라벨 */}
-                      <td className="py-3 px-4 whitespace-nowrap">
+                      <td className="py-3 px-4 whitespace-nowrap tabular-nums">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-800">{item.target_temp}°C</span>
-                          <span className="text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-700 rounded font-medium border border-blue-100">
+                          <span className="font-bold text-slate-900">{item.target_temp}°C</span>
+                          <span className="text-[11px] px-1.5 py-0.5 bg-brand-50 text-brand-700 rounded font-medium border border-brand-100">
                             {getTempTierInfo(item.target_temp).label}
                           </span>
                         </div>
-                        <span className="text-[10px] text-slate-400 block mt-0.5">
+                        <span className="text-[11px] text-slate-500 block mt-0.5">
                           체감 {item.apparent_temp}°C
                         </span>
                       </td>
 
                       {/* 선택 복장 */}
                       <td className="py-3 px-4 min-w-[180px]">
-                        <div className="space-y-0.5 text-[11px]">
+                        <div className="space-y-0.5 text-xs">
                           {(() => {
                             const outerItems = parseOuterItems(item.selected_outer);
                             if (outerItems.length === 0) return null;
                             return (
                               <div>
-                                <span className="text-slate-400 mr-1">[외투]</span>
+                                <span className="text-slate-500 mr-1">[외투]</span>
                                 <span className="font-medium text-slate-800">
                                   {outerItems.map((o, idx) => (
                                     <span key={idx}>
                                       {idx > 0 && ', '}
                                       {o}
                                       {isDiscontinuedItem(o) && (
-                                        <span className="ml-0.5 text-[9px] text-slate-500 bg-slate-200 px-1 py-0.2 rounded">
-                                          [단종/구버전]
+                                        <span className="ml-0.5 text-[10px] text-slate-600 bg-slate-200 px-1 rounded">
+                                          [단종]
                                         </span>
                                       )}
                                     </span>
@@ -688,14 +709,14 @@ function EvaluationsDashboardContent() {
                           })()}
                           {item.selected_top && item.selected_top.length > 0 && (
                             <div>
-                              <span className="text-slate-400 mr-1">[상의]</span>
+                              <span className="text-slate-500 mr-1">[상의]</span>
                               <span className="text-slate-700">
                                 {item.selected_top.map((t, idx) => (
                                   <span key={idx}>
                                     {idx > 0 && ', '}
                                     {t}
                                     {isDiscontinuedItem(t) && (
-                                      <span className="ml-0.5 text-[9px] text-slate-500 bg-slate-200 px-1 py-0.2 rounded">
+                                      <span className="ml-0.5 text-[10px] text-slate-600 bg-slate-200 px-1 rounded">
                                         [단종]
                                       </span>
                                     )}
@@ -706,14 +727,14 @@ function EvaluationsDashboardContent() {
                           )}
                           {item.selected_bottom && item.selected_bottom.length > 0 && (
                             <div>
-                              <span className="text-slate-400 mr-1">[하의]</span>
+                              <span className="text-slate-500 mr-1">[하의]</span>
                               <span className="text-slate-700">
                                 {item.selected_bottom.map((b, idx) => (
                                   <span key={idx}>
                                     {idx > 0 && ', '}
                                     {b}
                                     {isDiscontinuedItem(b) && (
-                                      <span className="ml-0.5 text-[9px] text-slate-500 bg-slate-200 px-1 py-0.2 rounded">
+                                      <span className="ml-0.5 text-[10px] text-slate-600 bg-slate-200 px-1 rounded">
                                         [단종]
                                       </span>
                                     )}
@@ -723,15 +744,15 @@ function EvaluationsDashboardContent() {
                             </div>
                           )}
                           {item.selected_items && item.selected_items.length > 0 && (
-                            <div className="text-slate-500">
-                              <span className="text-slate-400 mr-1">[소품]</span>
+                            <div className="text-slate-600">
+                              <span className="text-slate-500 mr-1">[소품]</span>
                               <span>
                                 {item.selected_items.map((it, idx) => (
                                   <span key={idx}>
                                     {idx > 0 && ', '}
                                     {it}
                                     {isDiscontinuedItem(it) && (
-                                      <span className="ml-0.5 text-[9px] text-slate-500 bg-slate-200 px-1 py-0.2 rounded">
+                                      <span className="ml-0.5 text-[10px] text-slate-600 bg-slate-200 px-1 rounded">
                                         [단종]
                                       </span>
                                     )}
@@ -744,26 +765,28 @@ function EvaluationsDashboardContent() {
                       </td>
 
                       {/* 체감 평가 점수 */}
-                      <td className="py-3 px-4 whitespace-nowrap">{getScoreBadge(item.score)}</td>
+                      <td className="py-3 px-4 whitespace-nowrap tabular-nums">
+                        {getScoreBadge(item.score)}
+                      </td>
 
                       {/* 컨디션 */}
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-600 font-medium">
+                      <td className="py-3 px-4 whitespace-nowrap text-slate-700 font-medium">
                         {getConditionIcon(item.condition)}
                         <span>{item.condition}</span>
                       </td>
 
                       {/* 메모 */}
-                      <td className="py-3 px-4 max-w-[180px] truncate text-slate-500" title={item.memo || ''}>
+                      <td className="py-3 px-4 max-w-[180px] truncate text-slate-600" title={item.memo || ''}>
                         {item.memo || '-'}
                       </td>
 
-                      {/* 관리 동작 (수정 및 삭제 - sticky right-0 고정으로 가로 스크롤 시에도 절대 잘리지 않음) */}
-                      <td className="py-3 px-4 text-center whitespace-nowrap sticky right-0 bg-white/95 group-hover:bg-slate-50/95 backdrop-blur-xs shadow-[-6px_0_12px_rgba(0,0,0,0.06)] z-10 transition-colors">
+                      {/* 관리 동작 */}
+                      <td className="py-3 px-4 text-center whitespace-nowrap sticky right-0 bg-white group-hover:bg-[#F8FAFC] border-l border-slate-100 z-10 transition-colors duration-150">
                         <div className="flex items-center justify-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setEditingItem({ ...item })}
-                            className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 border border-blue-200/80 rounded-lg transition-all shadow-2xs active:scale-95 cursor-pointer"
+                            className="p-1.5 text-brand-600 hover:text-brand-800 hover:bg-brand-50 border border-brand-200/80 rounded-lg transition-colors duration-150 active:scale-95 cursor-pointer"
                             title="데이터 수정"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
@@ -774,7 +797,7 @@ function EvaluationsDashboardContent() {
                               setDeleteError(null);
                               setDeletingItem(item);
                             }}
-                            className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 border border-rose-200/80 rounded-lg transition-all shadow-2xs active:scale-95 cursor-pointer"
+                            className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 border border-rose-200/80 rounded-lg transition-colors duration-150 active:scale-95 cursor-pointer"
                             title="데이터 삭제"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -787,6 +810,40 @@ function EvaluationsDashboardContent() {
               </tbody>
             </table>
           </div>
+
+          {/* 페이지네이션 컨트롤 바 */}
+          {totalPages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-100 bg-[#F8FAFC] flex items-center justify-between text-[13px] text-slate-600 tabular-nums">
+              <span>
+                {(safePage - 1) * PAGE_SIZE + 1}–
+                {Math.min(safePage * PAGE_SIZE, filteredEvaluations.length)} /{' '}
+                {filteredEvaluations.length}건
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors duration-150"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>이전</span>
+                </button>
+                <span className="px-2 font-semibold text-slate-800">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors duration-150"
+                >
+                  <span>다음</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       </main>
 
@@ -811,23 +868,23 @@ function EvaluationsDashboardContent() {
 
       {/* 7. 삭제 확인 모달 */}
       {deletingItem && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-xl max-w-sm w-full p-6 space-y-4 border border-rose-200 text-center">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-dock max-w-sm w-full p-6 space-y-4 border border-rose-200 text-center animate-scale-in">
             <div className="w-12 h-12 bg-rose-50 text-rose-600 rounded-2xl mx-auto flex items-center justify-center">
               <Trash2 className="w-6 h-6" />
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900">평가 데이터 삭제</h3>
-              <p className="text-xs text-slate-500 mt-1">
-                정말 이 평가 기록을 삭제하시겠습니까? 데이터베이스 및 사용자의 지난 기록 화면에서 즉시 영구 제거됩니다.
+              <p className="text-[13px] text-slate-600 mt-1">
+                정말 이 평가 기록을 삭제하시겠습니까? 데이터베이스 및 지난 기록에서 즉시 영구 제거됩니다.
               </p>
-              <div className="mt-2.5 p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-left text-[11px] text-slate-600 space-y-0.5">
+              <div className="mt-3 p-3 bg-[#F8FAFC] rounded-xl border border-slate-200 text-left text-xs text-slate-700 space-y-1 tabular-nums">
                 <div><strong>사용자:</strong> {deletingItem.user_name}</div>
                 <div><strong>기온:</strong> {deletingItem.target_temp}°C</div>
                 <div><strong>체감 점수:</strong> {formatScoreTemp(deletingItem.score)}</div>
               </div>
               {deleteError && (
-                <div className="mt-2.5 p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-left text-[11px] text-rose-700 font-medium flex items-start gap-1.5">
+                <div className="mt-2.5 p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-left text-xs text-rose-700 font-medium flex items-start gap-1.5">
                   <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
                   <span>{deleteError}</span>
                 </div>
@@ -841,7 +898,7 @@ function EvaluationsDashboardContent() {
                   setDeleteError(null);
                   setDeletingItem(null);
                 }}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl flex-1 disabled:opacity-50"
+                className="px-4 py-2 bg-[#EEF2F7] hover:bg-slate-200 text-slate-700 text-[13px] font-semibold rounded-xl flex-1 disabled:opacity-50 cursor-pointer transition-colors duration-150"
               >
                 취소
               </button>
@@ -849,7 +906,7 @@ function EvaluationsDashboardContent() {
                 type="button"
                 disabled={isSubmitting}
                 onClick={handleDeleteConfirm}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl flex-1 disabled:opacity-50"
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-[13px] font-semibold rounded-xl flex-1 disabled:opacity-50 cursor-pointer transition-colors duration-150"
               >
                 {isSubmitting ? '삭제 중...' : '삭제 확인'}
               </button>
@@ -1051,8 +1108,8 @@ function ManualAddModal({
   const isLockedForRetry = isSubmitting || Boolean(partialRecord);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl shadow-xl max-w-md w-full p-6 space-y-4 border border-slate-200">
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 animate-fade-in">
+      <div className="bg-white rounded-2xl shadow-dock max-w-md w-full p-6 space-y-4 border border-slate-200 animate-scale-in">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h3 className="text-base font-bold text-slate-900">신규 평가 데이터 등록</h3>
           <button
@@ -1220,7 +1277,7 @@ function ManualAddModal({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl disabled:opacity-50"
+              className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white font-semibold rounded-xl disabled:opacity-50 transition-colors duration-150 cursor-pointer"
             >
               {isSubmitting
                 ? partialRecord
