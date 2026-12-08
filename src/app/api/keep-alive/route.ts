@@ -44,7 +44,7 @@ function isAuthorized(authHeader: string | null, expectedSecret: string): boolea
 }
 
 /**
- * Vercel Cron Jobs에서 5일마다 호출해 Supabase 무료 플랜 일시정지를 방지하는 Keep-Alive 엔드포인트.
+ * Vercel Cron Jobs에서 매일 1회 호출해 Supabase 무료 플랜 일시정지를 방지하는 Keep-Alive 엔드포인트.
  */
 export async function GET(request: NextRequest): Promise<NextResponse<KeepAliveResponse>> {
   const timestamp = new Date().toISOString();
